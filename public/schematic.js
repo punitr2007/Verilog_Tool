@@ -19,14 +19,43 @@ class RTLSchematicEngine {
     this.dragStartY = 0;
     this.currentNetlist = null;
     this.circuitBounds = { width: 800, height: 600, minX: 0, minY: 0 };
+    this.lastCode = null;
+    this.lastLang = 'verilog';
 
+    this.readPalette();
     this.init();
+  }
+
+  // Colours come from the page's CSS custom properties (--sch-*), so the schematic and
+  // its SVG/PNG exports follow the light and dark themes.
+  readPalette() {
+    const css = getComputedStyle(document.documentElement);
+    const v = (n, f) => (css.getPropertyValue(n).trim() || f);
+    this.c = {
+      bg: v('--sch-bg', '#131217'),
+      grid: v('--sch-grid', 'rgba(255,255,255,0.06)'),
+      wire: v('--sch-wire', '#b4b4b8'),
+      port: v('--sch-port', '#46c28a'),
+      portFill: v('--sch-port-fill', '#212023'),
+      gateFill: v('--sch-gate-fill', '#26252a'),
+      gateStroke: v('--sch-gate-stroke', '#e6e6e8'),
+      text: v('--text', '#ffffff'),
+      muted: v('--muted', '#8a8c92'),
+      faint: v('--muted', '#8a8c92'),
+      mono: v('--font-mono', 'monospace').replace(/"/g, "'")
+    };
+  }
+
+  applyTheme() {
+    this.readPalette();
+    this.init();
+    if (this.lastCode !== null) this.render(this.lastCode, this.lastLang);
   }
 
   init() {
     if (!this.container) return;
     this.container.innerHTML = '';
-    this.container.style.position = 'relative';
+    // Positioning comes from the stylesheet (the container fills its tab).
     this.container.style.overflow = 'hidden';
     this.container.style.userSelect = 'none';
 
@@ -34,16 +63,16 @@ class RTLSchematicEngine {
     this.svg.setAttribute('width', '100%');
     this.svg.setAttribute('height', '100%');
     this.svg.style.cursor = 'grab';
-    this.svg.style.backgroundColor = '#080c14';
+    this.svg.style.backgroundColor = this.c.bg;
 
     // Defs for reusable markers and patterns
     const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
     defs.innerHTML = `
       <pattern id="eda-grid-dots" width="24" height="24" patternUnits="userSpaceOnUse">
-        <circle cx="2" cy="2" r="1" fill="rgba(255, 255, 255, 0.08)"/>
+        <circle cx="2" cy="2" r="1" fill="${this.c.grid}"/>
       </pattern>
       <marker id="port-arrow" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-        <path d="M 0 1 L 8 5 L 0 9 z" fill="#38bdf8" />
+        <path d="M 0 1 L 8 5 L 0 9 z" fill="${this.c.port}" />
       </marker>
     `;
     this.svg.appendChild(defs);
@@ -515,272 +544,11 @@ class RTLSchematicEngine {
   }
 
   /**
-   * Parse SEQUEL .in Circuit Netlist
-   */
-  parseSEQUEL(code) {
-    const lines = (code || '').split('\n');
-    let title = 'Analog / Power Electronics Circuit';
-    const elements = [];
-    const probes = [];
-    let refnode = 'gnd';
-
-    const titleMatch = (code || '').match(/title:\s*([^\n\r]+)/i);
-    if (titleMatch) title = titleMatch[1].trim();
-
-    for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (!line || line.startsWith('#')) continue;
-
-      if (line.startsWith('eelement')) {
-        const nameMatch = line.match(/name=(\S+)/i);
-        const typeMatch = line.match(/type=(\S+)/i);
-        const pMatch = line.match(/\bp=(\S+)/i);
-        const nMatch = line.match(/\bn=(\S+)/i);
-        const pcMatch = line.match(/p_c=(\S+)/i);
-        const ncMatch = line.match(/n_c=(\S+)/i);
-
-        const vdcM = line.match(/vdc=([\d\.\w]+)/i);
-        const rM = line.match(/\br=([\d\.\w]+)/i);
-        const lM = line.match(/\bl=([\d\.\w]+)/i);
-        const cM = line.match(/\bc=([\d\.\w]+)/i);
-        const ronM = line.match(/ron=([\d\.\w]+)/i);
-        const vdM = line.match(/vd=([\d\.\w]+)/i);
-
-        let valStr = '';
-        if (vdcM) valStr = `${vdcM[1]}V`;
-        else if (lM) valStr = `${lM[1]}H`;
-        else if (cM) valStr = `${cM[1]}F`;
-        else if (rM) valStr = `${rM[1]}Ω`;
-        else if (ronM) valStr = `Ron=${ronM[1]}Ω`;
-        else if (vdM) valStr = `Vd=${vdM[1]}V`;
-
-        if (nameMatch && typeMatch) {
-          elements.push({
-            name: nameMatch[1],
-            type: typeMatch[1].toLowerCase(),
-            p: pMatch ? pMatch[1] : 'in',
-            n: nMatch ? nMatch[1] : 'gnd',
-            p_c: pcMatch ? pcMatch[1] : null,
-            n_c: ncMatch ? ncMatch[1] : null,
-            value: valStr
-          });
-        }
-      } else if (line.startsWith('refnode=')) {
-        refnode = line.split('=')[1].trim();
-      } else if (line.startsWith('outvar:') || line.startsWith('variables:')) {
-        const parts = line.replace(/^(outvar:|variables:)/i, '').trim().split(/\s+/);
-        parts.forEach(p => {
-          const pName = p.split('=')[0];
-          if (pName) probes.push(pName);
-        });
-      }
-    }
-
-    return {
-      moduleName: title.replace(/[^a-zA-Z0-9_]/g, '_'),
-      title,
-      elements: elements.length > 0 ? elements : [
-        { name: 'Vdc', type: 'vsrcdc', p: 'in', n: 'gnd', value: '24.0V' },
-        { name: 'SW', type: 's', p: 'in', n: 'sw_node', value: 'MOSFET' },
-        { name: 'D1', type: 'd', p: 'gnd', n: 'sw_node', value: '0.7V' },
-        { name: 'L1', type: 'l', p: 'sw_node', n: 'out', value: '100uH' },
-        { name: 'C1', type: 'c', p: 'out', n: 'gnd', value: '47uF' },
-        { name: 'Rload', type: 'r', p: 'out', n: 'gnd', value: '10Ω' }
-      ],
-      probes: probes.length > 0 ? probes : ['v_out', 'i_ind', 'v_sw'],
-      refnode
-    };
-  }
-
-  /**
-   * Render Analog / Power Electronics Circuit Topology
-   */
-  renderAnalogCircuit(circuit) {
-    this.wireLayer.innerHTML = '';
-    this.gateLayer.innerHTML = '';
-    this.portLayer.innerHTML = '';
-
-    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    g.setAttribute('class', 'analog-schematic-group');
-
-    // 1. Header Information
-    const headerG = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    headerG.innerHTML = `
-      <rect x="50" y="20" width="780" height="50" rx="8" fill="rgba(15, 23, 42, 0.85)" stroke="rgba(56, 189, 248, 0.3)" stroke-width="1.5" />
-      <text x="70" y="44" fill="#f8fafc" font-size="15" font-family="'Inter', system-ui, sans-serif" font-weight="700">⚡ ${circuit.title}</text>
-      <text x="70" y="60" fill="#38bdf8" font-size="11" font-family="'JetBrains Mono', monospace">SEQUEL Engine • Analog & Power Electronics Mixed-Signal Topology</text>
-    `;
-    this.portLayer.appendChild(headerG);
-
-    // 2. Power Rails & Connecting Nodes (Top: Y=150, Bottom: Y=300)
-    const topY = 150;
-    const botY = 300;
-    const wireColor = '#38bdf8';
-    const gndColor = '#64748b';
-
-    // Top Main Power Rail
-    const topRail = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    topRail.setAttribute('d', `M 120 ${topY} L 740 ${topY}`);
-    topRail.setAttribute('fill', 'none');
-    topRail.setAttribute('stroke', wireColor);
-    topRail.setAttribute('stroke-width', '2.5');
-    this.wireLayer.appendChild(topRail);
-
-    // Bottom Ground Return Rail
-    const botRail = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    botRail.setAttribute('d', `M 120 ${botY} L 740 ${botY}`);
-    botRail.setAttribute('fill', 'none');
-    botRail.setAttribute('stroke', gndColor);
-    botRail.setAttribute('stroke-width', '2.5');
-    this.wireLayer.appendChild(botRail);
-
-    // 3. Components Drawing
-    // Component 1: DC Source (X=120, Y=225)
-    const vsrcG = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    vsrcG.innerHTML = `
-      <line x1="120" y1="150" x2="120" y2="200" stroke="${wireColor}" stroke-width="2.5"/>
-      <circle cx="120" cy="225" r="24" fill="#1e293b" stroke="#38bdf8" stroke-width="2.5"/>
-      <text x="120" y="218" fill="#38bdf8" font-size="14" font-weight="700" text-anchor="middle">+</text>
-      <text x="120" y="238" fill="#38bdf8" font-size="14" font-weight="700" text-anchor="middle">-</text>
-      <line x1="120" y1="250" x2="120" y2="300" stroke="${gndColor}" stroke-width="2.5"/>
-      <text x="75" y="230" fill="#f8fafc" font-size="12" font-family="'JetBrains Mono', monospace" font-weight="700" text-anchor="end">Vdc</text>
-      <text x="75" y="244" fill="#94a3b8" font-size="10" font-family="'JetBrains Mono', monospace" text-anchor="end">24.0 V</text>
-    `;
-    this.gateLayer.appendChild(vsrcG);
-
-    // Component 2: Power Switch / MOSFET (X=230, Y=150)
-    const swG = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    swG.innerHTML = `
-      <rect x="205" y="130" width="50" height="40" rx="6" fill="#1e293b" stroke="#f59e0b" stroke-width="2"/>
-      <line x1="215" y1="150" x2="225" y2="150" stroke="#f59e0b" stroke-width="2"/>
-      <line x1="225" y1="140" x2="225" y2="160" stroke="#f59e0b" stroke-width="2"/>
-      <line x1="230" y1="142" x2="245" y2="150" stroke="#f59e0b" stroke-width="2.5"/>
-      <line x1="225" y1="150" x2="225" y2="185" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="2,2"/>
-      <circle cx="225" cy="188" r="3" fill="#f59e0b"/>
-      <text x="230" y="122" fill="#f59e0b" font-size="12" font-family="'JetBrains Mono', monospace" font-weight="700" text-anchor="middle">SW (S1)</text>
-      <text x="230" y="202" fill="#f59e0b" font-size="10" font-family="'JetBrains Mono', monospace" text-anchor="middle">Gate (20µs)</text>
-    `;
-    this.gateLayer.appendChild(swG);
-
-    // Component 3: Freewheeling Diode (X=330, Y=225)
-    const diodeG = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    diodeG.innerHTML = `
-      <line x1="330" y1="150" x2="330" y2="200" stroke="${wireColor}" stroke-width="2.5"/>
-      <polygon points="315,235 345,235 330,210" fill="#1e293b" stroke="#ec4899" stroke-width="2.5"/>
-      <line x1="315" y1="210" x2="345" y2="210" stroke="#ec4899" stroke-width="3"/>
-      <line x1="330" y1="235" x2="330" y2="300" stroke="${gndColor}" stroke-width="2.5"/>
-      <text x="355" y="222" fill="#ec4899" font-size="12" font-family="'JetBrains Mono', monospace" font-weight="700">D1</text>
-      <text x="355" y="236" fill="#94a3b8" font-size="10" font-family="'JetBrains Mono', monospace">Vd=0.7V</text>
-    `;
-    this.gateLayer.appendChild(diodeG);
-
-    // Component 4: Filter Inductor L1 (X=440, Y=150)
-    const indG = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    indG.innerHTML = `
-      <rect x="400" y="130" width="80" height="40" rx="6" fill="#0f172a" stroke="none"/>
-      <path d="M 400 150 A 10 10 0 0 1 420 150 A 10 10 0 0 1 440 150 A 10 10 0 0 1 460 150 A 10 10 0 0 1 480 150" 
-            fill="none" stroke="#10b981" stroke-width="3"/>
-      <text x="440" y="122" fill="#10b981" font-size="12" font-family="'JetBrains Mono', monospace" font-weight="700" text-anchor="middle">L1</text>
-      <text x="440" y="178" fill="#94a3b8" font-size="10" font-family="'JetBrains Mono', monospace" text-anchor="middle">100 µH</text>
-    `;
-    this.gateLayer.appendChild(indG);
-
-    // Component 5: Output Filter Capacitor C1 (X=560, Y=225)
-    const capG = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    capG.innerHTML = `
-      <line x1="560" y1="150" x2="560" y2="215" stroke="${wireColor}" stroke-width="2.5"/>
-      <line x1="540" y1="215" x2="580" y2="215" stroke="#38bdf8" stroke-width="3.5"/>
-      <line x1="540" y1="225" x2="580" y2="225" stroke="#38bdf8" stroke-width="3.5"/>
-      <line x1="560" y1="225" x2="560" y2="300" stroke="${gndColor}" stroke-width="2.5"/>
-      <text x="590" y="218" fill="#38bdf8" font-size="12" font-family="'JetBrains Mono', monospace" font-weight="700">C1</text>
-      <text x="590" y="232" fill="#94a3b8" font-size="10" font-family="'JetBrains Mono', monospace">47 µF</text>
-    `;
-    this.gateLayer.appendChild(capG);
-
-    // Component 6: Load Resistor Rload (X=680, Y=225)
-    const resG = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    resG.innerHTML = `
-      <line x1="680" y1="150" x2="680" y2="200" stroke="${wireColor}" stroke-width="2.5"/>
-      <path d="M 680 200 L 690 206 L 670 214 L 690 222 L 670 230 L 690 238 L 670 246 L 680 252" 
-            fill="none" stroke="#a855f7" stroke-width="2.5"/>
-      <line x1="680" y1="252" x2="680" y2="300" stroke="${gndColor}" stroke-width="2.5"/>
-      <text x="705" y="222" fill="#a855f7" font-size="12" font-family="'JetBrains Mono', monospace" font-weight="700">R_load</text>
-      <text x="705" y="236" fill="#94a3b8" font-size="10" font-family="'JetBrains Mono', monospace">10 Ω</text>
-    `;
-    this.gateLayer.appendChild(resG);
-
-    // 4. Ground Symbols along return rail
-    [120, 330, 560, 680].forEach(gx => {
-      const gndMark = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-      gndMark.innerHTML = `
-        <circle cx="${gx}" cy="${botY}" r="3.5" fill="#64748b"/>
-        <line x1="${gx}" y1="${botY}" x2="${gx}" y2="${botY + 12}" stroke="${gndColor}" stroke-width="2"/>
-        <line x1="${gx - 12}" y1="${botY + 12}" x2="${gx + 12}" y2="${botY + 12}" stroke="${gndColor}" stroke-width="2"/>
-        <line x1="${gx - 8}" y1="${botY + 16}" x2="${gx + 8}" y2="${botY + 16}" stroke="${gndColor}" stroke-width="2"/>
-        <line x1="${gx - 4}" y1="${botY + 20}" x2="${gx + 4}" y2="${botY + 20}" stroke="${gndColor}" stroke-width="2"/>
-      `;
-      this.portLayer.appendChild(gndMark);
-    });
-
-    // 5. Junction Dots on Top Rail
-    [120, 330, 560, 680].forEach(jx => {
-      const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-      dot.setAttribute('cx', jx);
-      dot.setAttribute('cy', topY);
-      dot.setAttribute('r', '4');
-      dot.setAttribute('fill', '#38bdf8');
-      this.portLayer.appendChild(dot);
-    });
-
-    // 6. Output Terminal & Voltage Probe
-    const outPort = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    outPort.innerHTML = `
-      <line x1="680" y1="150" x2="740" y2="150" stroke="${wireColor}" stroke-width="2.5"/>
-      <circle cx="740" cy="150" r="5" fill="#10b981" stroke="#f8fafc" stroke-width="1.5"/>
-      <polygon points="740,138 752,138 764,150 752,162 740,162" fill="#1e293b" stroke="#10b981" stroke-width="2"/>
-      <text x="774" y="154" fill="#10b981" font-size="13" font-family="'JetBrains Mono', monospace" font-weight="700">v_out</text>
-      <rect x="740" y="85" width="105" height="24" rx="4" fill="rgba(16, 185, 129, 0.2)" stroke="#10b981" stroke-width="1"/>
-      <text x="792" y="101" fill="#10b981" font-size="10" font-family="'JetBrains Mono', monospace" font-weight="700" text-anchor="middle">⚡ V_OUT Probe</text>
-    `;
-    this.portLayer.appendChild(outPort);
-
-    // 7. Inductor Current Probe Badge
-    const ilProbe = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    ilProbe.innerHTML = `
-      <rect x="390" y="85" width="100" height="24" rx="4" fill="rgba(16, 185, 129, 0.2)" stroke="#10b981" stroke-width="1"/>
-      <text x="440" y="101" fill="#10b981" font-size="10" font-family="'JetBrains Mono', monospace" font-weight="700" text-anchor="middle">⚡ i_ind Sensor</text>
-    `;
-    this.portLayer.appendChild(ilProbe);
-
-    // 8. Switch Voltage Probe Badge
-    const swProbe = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    swProbe.innerHTML = `
-      <rect x="280" y="85" width="95" height="24" rx="4" fill="rgba(245, 158, 11, 0.2)" stroke="#f59e0b" stroke-width="1"/>
-      <text x="327" y="101" fill="#f59e0b" font-size="10" font-family="'JetBrains Mono', monospace" font-weight="700" text-anchor="middle">⚡ v_sw Node</text>
-    `;
-    this.portLayer.appendChild(swProbe);
-
-    this.circuitBounds = {
-      minX: 40,
-      minY: 10,
-      width: 860,
-      height: 360
-    };
-
-    this.zoomFit();
-  }
-
-  /**
    * Main Render Pipeline
    */
   render(code, lang = 'verilog') {
-    if (lang === 'sequel' || (code && code.includes('begin_circuit'))) {
-      const circuit = this.parseSEQUEL(code);
-      this.currentNetlist = circuit;
-      this.renderAnalogCircuit(circuit);
-      return;
-    }
-
+    this.lastCode = code;
+    this.lastLang = lang;
     const netlist = lang === 'vhdl' ? this.parseVHDL(code) : this.parseVerilog(code);
     this.currentNetlist = netlist;
 
@@ -815,13 +583,13 @@ class RTLSchematicEngine {
       // Port Shape
       const portG = document.createElementNS('http://www.w3.org/2000/svg', 'g');
       portG.setAttribute('class', 'schematic-port');
-      const color = inp.isBus ? '#10b981' : '#38bdf8';
+      const color = inp.isBus ? this.c.wire : this.c.port;
       const strokeW = inp.isBus ? '3.5' : '2';
 
       portG.innerHTML = `
         <polygon points="${leftPortX},${y - 12} ${leftPortX + 24},${y - 12} ${leftPortX + 36},${y} ${leftPortX + 24},${y + 12} ${leftPortX},${y + 12}" 
-                 fill="#1e293b" stroke="${color}" stroke-width="${strokeW}"/>
-        <text x="${leftPortX - 10}" y="${y + 4}" fill="#f8fafc" font-size="13" font-family="'JetBrains Mono', Consolas, monospace" text-anchor="end" font-weight="700">
+                 fill="${this.c.portFill}" stroke="${color}" stroke-width="${strokeW}"/>
+        <text x="${leftPortX - 10}" y="${y + 4}" fill="${this.c.text}" font-size="13" font-family="${this.c.mono}" text-anchor="end" font-weight="700">
           ${inp.name}${inp.isBus ? `[${inp.msb}:${inp.lsb}]` : ''}
         </text>
       `;
@@ -851,13 +619,13 @@ class RTLSchematicEngine {
 
       const portG = document.createElementNS('http://www.w3.org/2000/svg', 'g');
       portG.setAttribute('class', 'schematic-port');
-      const color = outp.isBus ? '#10b981' : '#38bdf8';
+      const color = outp.isBus ? this.c.wire : this.c.port;
       const strokeW = outp.isBus ? '3.5' : '2';
 
       portG.innerHTML = `
         <polygon points="${rightPortX},${y} ${rightPortX + 12},${y - 12} ${rightPortX + 36},${y - 12} ${rightPortX + 36},${y + 12} ${rightPortX + 12},${y + 12}" 
-                 fill="#1e293b" stroke="${color}" stroke-width="${strokeW}"/>
-        <text x="${rightPortX + 46}" y="${y + 4}" fill="#f8fafc" font-size="13" font-family="'JetBrains Mono', Consolas, monospace" text-anchor="start" font-weight="700">
+                 fill="${this.c.portFill}" stroke="${color}" stroke-width="${strokeW}"/>
+        <text x="${rightPortX + 46}" y="${y + 4}" fill="${this.c.text}" font-size="13" font-family="${this.c.mono}" text-anchor="start" font-weight="700">
           ${outp.name}${outp.isBus ? `[${outp.msb}:${outp.lsb}]` : ''}
         </text>
       `;
@@ -888,7 +656,7 @@ class RTLSchematicEngine {
         const minY = Math.min(inpPos.y, ...connectedPins.map(c => c.pin.y));
         const maxY = Math.max(inpPos.y, ...connectedPins.map(c => c.pin.y));
 
-        const spineColor = inp.isBus ? '#10b981' : '#38bdf8';
+        const spineColor = inp.isBus ? this.c.wire : this.c.port;
         const spineWidth = inp.isBus ? '3.5' : '2.2';
 
         // Wire from Port to Vertical Spine
@@ -907,15 +675,15 @@ class RTLSchematicEngine {
 
         // Connect branches from spine to gate inputs
         connectedPins.forEach(conn => {
-          this.drawOrthogonalWire(spineX, conn.pin.y, conn.pin.x, conn.pin.y, '#10b981', '2.2');
-          this.drawSolderDot(spineX, conn.pin.y, '#10b981');
+          this.drawOrthogonalWire(spineX, conn.pin.y, conn.pin.x, conn.pin.y, this.c.wire, '2.2');
+          this.drawSolderDot(spineX, conn.pin.y, this.c.wire);
 
           // Bit-tap annotation (e.g. `0`, `1`, `2`)
           if (conn.bit !== null) {
             const label = document.createElementNS('http://www.w3.org/2000/svg', 'text');
             label.setAttribute('x', spineX + 8);
             label.setAttribute('y', conn.pin.y - 4);
-            label.setAttribute('fill', '#f8fafc');
+            label.setAttribute('fill', this.c.text);
             label.setAttribute('font-size', '10');
             label.setAttribute('font-weight', 'bold');
             label.setAttribute('font-family', 'monospace');
@@ -930,11 +698,11 @@ class RTLSchematicEngine {
     gatePositions.forEach(gp => {
       const outPos = outputPositions.get(gp.gate.output);
       if (outPos) {
-        this.drawOrthogonalWire(gp.outPin.x, gp.outPin.y, outPos.x, outPos.y, '#10b981', '2.2');
-        this.drawSolderDot(outPos.x, outPos.y, '#10b981');
+        this.drawOrthogonalWire(gp.outPin.x, gp.outPin.y, outPos.x, outPos.y, this.c.wire, '2.2');
+        this.drawSolderDot(outPos.x, outPos.y, this.c.wire);
       } else {
         // Output wire with arrow if no exact matching port
-        this.drawOrthogonalWire(gp.outPin.x, gp.outPin.y, gp.outPin.x + 60, gp.outPin.y, '#10b981', '2.2');
+        this.drawOrthogonalWire(gp.outPin.x, gp.outPin.y, gp.outPin.x + 60, gp.outPin.y, this.c.wire, '2.2');
       }
     });
 
@@ -948,7 +716,7 @@ class RTLSchematicEngine {
     this.zoomFit();
   }
 
-  drawOrthogonalWire(x1, y1, x2, y2, color = '#10b981', width = '2.2') {
+  drawOrthogonalWire(x1, y1, x2, y2, color = this.c.wire, width = '2.2') {
     const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     let d = '';
     if (y1 === y2) {
@@ -964,7 +732,7 @@ class RTLSchematicEngine {
     this.wireLayer.appendChild(path);
   }
 
-  drawSolderDot(x, y, color = '#10b981') {
+  drawSolderDot(x, y, color = this.c.wire) {
     const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
     dot.setAttribute('cx', x);
     dot.setAttribute('cy', y);
@@ -981,8 +749,8 @@ class RTLSchematicEngine {
     let inPins = [];
     let outPin = { x: x + 80, y: y + 25 };
 
-    const gateFill = '#fef08a'; // Xilinx cream-yellow
-    const strokeCol = '#0f172a'; // crisp dark border
+    const gateFill = this.c.gateFill; // gate body (Vivado-style cream on light)
+    const strokeCol = this.c.gateStroke; // crisp dark border
     const strokeW = '2.2';
 
     if (gate.type === 'RTL_AND' || gate.type === 'RTL_NAND') {
@@ -991,8 +759,8 @@ class RTLSchematicEngine {
         <path d="M ${x} ${y} L ${x + 40} ${y} A 25 25 0 0 1 ${x + 40} ${y + 50} L ${x} ${y + 50} Z" 
               fill="${gateFill}" stroke="${strokeCol}" stroke-width="${strokeW}"/>
         ${isNand ? `<circle cx="${x + 69}" cy="${y + 25}" r="4" fill="${gateFill}" stroke="${strokeCol}" stroke-width="${strokeW}"/>` : ''}
-        <text x="${x + 20}" y="${y - 6}" font-size="11" font-family="'JetBrains Mono', monospace" fill="#94a3b8">${gate.name}</text>
-        <text x="${x + 20}" y="${y + 64}" font-size="11" font-family="'JetBrains Mono', monospace" fill="#64748b" font-weight="bold">${gate.label}</text>
+        <text x="${x + 20}" y="${y - 6}" font-size="11" font-family="${this.c.mono}" fill="${this.c.muted}">${gate.name}</text>
+        <text x="${x + 20}" y="${y + 64}" font-size="11" font-family="${this.c.mono}" fill="${this.c.faint}" font-weight="bold">${gate.label}</text>
       `;
       inPins = [{ name: 'I0', x, y: y + 14 }, { name: 'I1', x, y: y + 36 }];
       outPin = { x: x + (isNand ? 73 : 65), y: y + 25 };
@@ -1005,8 +773,8 @@ class RTLSchematicEngine {
                  Q ${x + 45} ${y} ${x} ${y} Z" 
               fill="${gateFill}" stroke="${strokeCol}" stroke-width="${strokeW}"/>
         ${isNor ? `<circle cx="${x + 79}" cy="${y + 25}" r="4" fill="${gateFill}" stroke="${strokeCol}" stroke-width="${strokeW}"/>` : ''}
-        <text x="${x + 20}" y="${y - 6}" font-size="11" font-family="'JetBrains Mono', monospace" fill="#94a3b8">${gate.name}</text>
-        <text x="${x + 20}" y="${y + 64}" font-size="11" font-family="'JetBrains Mono', monospace" fill="#64748b" font-weight="bold">${gate.label}</text>
+        <text x="${x + 20}" y="${y - 6}" font-size="11" font-family="${this.c.mono}" fill="${this.c.muted}">${gate.name}</text>
+        <text x="${x + 20}" y="${y + 64}" font-size="11" font-family="${this.c.mono}" fill="${this.c.faint}" font-weight="bold">${gate.label}</text>
       `;
       inPins = [{ name: 'I0', x: x + 8, y: y + 14 }, { name: 'I1', x: x + 8, y: y + 36 }];
       outPin = { x: x + (isNor ? 83 : 75), y: y + 25 };
@@ -1021,8 +789,8 @@ class RTLSchematicEngine {
         <path d="M ${x - 6} ${y} Q ${x + 16} ${y + 25} ${x - 6} ${y + 50}" 
               fill="none" stroke="${strokeCol}" stroke-width="${strokeW}"/>
         ${isXnor ? `<circle cx="${x + 82}" cy="${y + 25}" r="4" fill="${gateFill}" stroke="${strokeCol}" stroke-width="${strokeW}"/>` : ''}
-        <text x="${x + 20}" y="${y - 6}" font-size="11" font-family="'JetBrains Mono', monospace" fill="#94a3b8">${gate.name}</text>
-        <text x="${x + 20}" y="${y + 64}" font-size="11" font-family="'JetBrains Mono', monospace" fill="#64748b" font-weight="bold">${gate.label}</text>
+        <text x="${x + 20}" y="${y - 6}" font-size="11" font-family="${this.c.mono}" fill="${this.c.muted}">${gate.name}</text>
+        <text x="${x + 20}" y="${y + 64}" font-size="11" font-family="${this.c.mono}" fill="${this.c.faint}" font-weight="bold">${gate.label}</text>
       `;
       inPins = [{ name: 'I0', x: x + 6, y: y + 14 }, { name: 'I1', x: x + 6, y: y + 36 }];
       outPin = { x: x + (isXnor ? 86 : 78), y: y + 25 };
@@ -1032,8 +800,8 @@ class RTLSchematicEngine {
         <polygon points="${x},${y + 10} ${x + 42},${y + 25} ${x},${y + 40}" 
                  fill="${gateFill}" stroke="${strokeCol}" stroke-width="${strokeW}"/>
         <circle cx="${x + 46}" cy="${y + 25}" r="4" fill="${gateFill}" stroke="${strokeCol}" stroke-width="${strokeW}"/>
-        <text x="${x + 10}" y="${y + 2}" font-size="11" font-family="'JetBrains Mono', monospace" fill="#94a3b8">${gate.name}</text>
-        <text x="${x + 10}" y="${y + 54}" font-size="11" font-family="'JetBrains Mono', monospace" fill="#64748b" font-weight="bold">NOT</text>
+        <text x="${x + 10}" y="${y + 2}" font-size="11" font-family="${this.c.mono}" fill="${this.c.muted}">${gate.name}</text>
+        <text x="${x + 10}" y="${y + 54}" font-size="11" font-family="${this.c.mono}" fill="${this.c.faint}" font-weight="bold">NOT</text>
       `;
       inPins = [{ name: 'I', x, y: y + 25 }];
       outPin = { x: x + 50, y: y + 25 };
@@ -1044,11 +812,11 @@ class RTLSchematicEngine {
       const h = 70;
       g.innerHTML = `
         <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6" 
-              fill="#1e293b" stroke="#38bdf8" stroke-width="2.2"/>
-        <text x="${x + w/2}" y="${y + 26}" font-size="12" font-family="'JetBrains Mono', monospace" fill="#38bdf8" font-weight="bold" text-anchor="middle">
+              fill="${this.c.portFill}" stroke="${this.c.port}" stroke-width="2.2"/>
+        <text x="${x + w/2}" y="${y + 26}" font-size="12" font-family="${this.c.mono}" fill="${this.c.port}" font-weight="bold" text-anchor="middle">
           ${gate.label}
         </text>
-        <text x="${x + w/2}" y="${y + 46}" font-size="10" font-family="'JetBrains Mono', monospace" fill="#94a3b8" text-anchor="middle">
+        <text x="${x + w/2}" y="${y + 46}" font-size="10" font-family="${this.c.mono}" fill="${this.c.muted}" text-anchor="middle">
           ${gate.name}
         </text>
       `;
@@ -1082,7 +850,7 @@ class RTLSchematicEngine {
 
     // Clean dark background
     exportSvg.innerHTML = `
-      <rect width="100%" height="100%" fill="#080c14"/>
+      <rect width="100%" height="100%" fill="${this.c.bg}"/>
       <g transform="translate(${pad - b.minX}, ${pad - b.minY})">
         ${this.wireLayer.outerHTML}
         ${this.gateLayer.outerHTML}
@@ -1122,7 +890,7 @@ class RTLSchematicEngine {
     exportSvg.setAttribute('height', `${exportHeight}px`);
 
     exportSvg.innerHTML = `
-      <rect width="100%" height="100%" fill="#080c14"/>
+      <rect width="100%" height="100%" fill="${this.c.bg}"/>
       <g transform="translate(${pad - b.minX}, ${pad - b.minY})">
         ${this.wireLayer.outerHTML}
         ${this.gateLayer.outerHTML}
@@ -1143,7 +911,7 @@ class RTLSchematicEngine {
       canvas.height = exportHeight * dpr;
       const ctx = canvas.getContext('2d');
       ctx.scale(dpr, dpr);
-      ctx.fillStyle = '#080c14';
+      ctx.fillStyle = this.c.bg;
       ctx.fillRect(0, 0, exportWidth, exportHeight);
       ctx.drawImage(img, 0, 0);
 

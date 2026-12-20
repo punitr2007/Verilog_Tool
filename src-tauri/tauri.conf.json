@@ -1,12 +1,13 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "HDL EDA Studio",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "identifier": "com.punit.hdledastudio",
   "build": {
     "frontendDist": "../public",
     "devUrl": "http://localhost:4500",
-    "beforeDevCommand": "npm start"
+    "beforeDevCommand": "npm start",
+    "beforeBuildCommand": "node scripts/build-examples.mjs"
   },
   "app": {
     "windows": [

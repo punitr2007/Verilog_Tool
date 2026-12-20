@@ -1,200 +1,102 @@
-<div align="center">
+# HDL EDA Studio
 
-# ⚡ HDL EDA Studio (`Verilog_Tool`)
+Write Verilog or SystemVerilog, simulate it with Icarus Verilog, and read the waveform, the output and an RTL
+schematic side by side. It runs three ways:
 
-**A Unified Desktop Workstation (Tauri v2 + Rust) & Universal Web IDE for SystemVerilog, VHDL & SEQUEL Mixed-Signal Circuits**
+| Where | Verilog | VHDL | Your files |
+| --- | --- | --- | --- |
+| **The website** (GitHub Pages) | Icarus Verilog compiled to WebAssembly, running in your browser | Only with a simulation server set in Settings | Picked from your computer; edits stay in the browser |
+| **Locally** (`npm start`) | Native `iverilog` + `vvp` | Native GHDL | Any folder on your computer, saved to disk |
+| **Desktop app** (Tauri) | Native `iverilog` + `vvp` | Native GHDL | Any folder, native folder picker |
 
-*Instant Sub-Millisecond Simulation • Ultra-Lightweight (~15MB Desktop Binary) • Dual Monaco Editors • Interactive High-DPI Waveform Viewer • Integrated SEQUEL Engine (IIT Bombay) • Power Electronics DSP Library • 443 Circuit Topologies • 216 Interactive GSEIM Animations • Drag & Drop Signal Reordering • Universal Web & Desktop Ready*
+The top bar always shows which engine runs your code. Nothing is simulated with made-up data: if no engine can run
+a language here, the IDE says so.
 
-<br />
+![The IDE in the dark theme: explorer, design and testbench editors, waveform with output log](docs/images/ide-dark.jpg)
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge)](LICENSE)
-[![Platform: Desktop & Web](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows%20%7C%20Web-7c3aed?style=for-the-badge)](https://tauri.app/)
-[![Rust Core](https://img.shields.io/badge/Core-Tauri%20v2%20%2B%20Rust-orange?style=for-the-badge)](https://www.rust-lang.org/)
-[![Verilog Standard](https://img.shields.io/badge/Standard-SystemVerilog--2012-06b6d4?style=for-the-badge)](https://en.wikipedia.org/wiki/SystemVerilog)
-[![VHDL Standard](https://img.shields.io/badge/Standard-VHDL--2008-8b5cf6?style=for-the-badge)](https://en.wikipedia.org/wiki/VHDL)
-[![Simulator: SEQUEL](https://img.shields.io/badge/Simulator-SEQUEL%20Mixed--Signal-ff6b6b?style=for-the-badge)](https://www.ee.iitb.ac.in/~sequel/)
-[![Simulator: Icarus](https://img.shields.io/badge/Simulator-Icarus%20Verilog-10b981?style=for-the-badge)](http://iverilog.icarus.com/)
-[![Simulator: GHDL](https://img.shields.io/badge/Simulator-GHDL-f59e0b?style=for-the-badge)](https://ghdl.github.io/ghdl/)
-[![Deploy: GitHub Pages](https://img.shields.io/badge/Deploy-GitHub%20Pages-22c55e?style=for-the-badge&logo=github)](https://punitr2007.github.io/Verilog_Tool/)
-[![Deploy: Vercel](https://img.shields.io/badge/Deploy-Vercel-000000?style=for-the-badge&logo=vercel)](https://vercel.com/)
+## What it does
 
-<br />
+- **Two editors** (Monaco): the design under test and its testbench, with syntax colouring for Verilog,
+  SystemVerilog and VHDL. Compile errors are underlined on their line; "Go to line" jumps there.
+- **Real simulation.** Icarus Verilog (`-g2012`) or GHDL (`--std=08`). The browser build gives the same waveform
+  and console output as native Icarus on every example in `workspace/` (checked by `npm run test:parity`).
+- **Waveform viewer:** buses in hex, decimal or binary; X and Z marked in their own colours; zoom with
+  Ctrl + wheel; drag signals to reorder; filter by name; export PNG or download the VCD.
+- **Output linked to time:** click a line the testbench printed (`$monitor`, `$display`) and the waveform cursor
+  moves to that simulation time; move the cursor and the matching line is highlighted.
+- **RTL schematic** drawn from the design source (a pattern parser for gates, flip-flops, counters, multiplexers; it
+  is not synthesis), exportable as SVG or PNG.
+- **The 12 DCS lab experiments** (adders, subtractors, comparator, code converters, decoders, multiplexer, J-K
+  flip-flop, shift register, counters) and 7 starter examples, one click each.
+- **Light and dark themes**, keyboard shortcuts (Ctrl+Enter run, Ctrl+S save, Ctrl+O open, Ctrl+B explorer), and a
+  phone layout.
 
-</div>
+![The same screen in the light theme](docs/images/ide-light.jpg)
 
----
+## Run it locally
 
-## 📖 Overview
+Needs Node 18+ and Icarus Verilog; GHDL for VHDL; GTKWave if you want to open waveforms in it.
 
-**HDL EDA Studio** is a full-fledged, standalone local desktop EDA workstation and universal web IDE designed for digital logic designers, FPGA engineers, power electronics developers, and electrical engineering students. 
-
-Benchmarked against tools like **LTspice**, ModelSim, EDA Playground, and GTKWave, it combines **digital hardware description languages (SystemVerilog & VHDL)** with the **IIT Bombay SEQUEL mixed-signal & power electronics simulation engine** into a single cohesive interface.
-
-```mermaid
-graph TD
-    UI["🖥️ HDL EDA Studio UI<br/>(Dual Monaco Editor + Interactive Waveform Viewer)"]
-    
-    subgraph Engines ["⚡ Tri-Engine Simulation Core"]
-        SV["⚡ SystemVerilog<br/>(Icarus Verilog -g2012 + vvp)"]
-        VHDL["📐 VHDL<br/>(GHDL --std=08)"]
-        SEQ["🔌 SEQUEL<br/>(IIT Bombay Mixed-Signal & SSW Solver)"]
-    end
-    
-    subgraph Outputs ["📊 Visualization & Diagnostics"]
-        WAVE["📈 High-DPI Timing Diagram<br/>(Drag & Drop Signals, Multi-Radix Buses, Real Analog Curves)"]
-        SCHEM["🔲 RTL Gate Schematic<br/>(Yosys Hardware Synthesis Visualizer)"]
-        HUB["🎬 SEQUEL Hub<br/>(443 Circuit Topologies & 216 GSEIM Interactive Animations)"]
-    end
-
-    UI --> SV
-    UI --> VHDL
-    UI --> SEQ
-    
-    SV --> WAVE
-    VHDL --> WAVE
-    SEQ --> WAVE
-    
-    SV --> SCHEM
-    VHDL --> SCHEM
-    UI --> HUB
-```
-
----
-
-## ✨ Key Features
-
-### 1. ⚡ Tri-Engine Real-Time Simulation
-* **SystemVerilog Engine:** Native [Icarus Verilog](http://iverilog.icarus.com/) (`iverilog -g2012`) + `vvp` execution with automatic `$dumpfile` safeguards.
-* **VHDL Engine:** Native [GHDL](https://ghdl.github.io/ghdl/) (`ghdl -a --std=08`, `ghdl -e`, `ghdl -r`) with IEEE standard library bindings.
-* **SEQUEL Mixed-Signal Engine:** Native 64-bit [SEQUEL](https://www.ee.iitb.ac.in/~sequel/) simulation kernel from IIT Bombay with fast **Steady-State Waveform (SSW)** solver for power converters.
-* **Universal Web Mode:** Automatic client-side simulation fallback when hosted on static platforms like GitHub Pages or Vercel.
-
-### 2. 📝 Dual Monaco Editor (VS Code Engine)
-* **Side-by-Side Split View:** Simultaneously edit your hardware design (`design.sv` / `design.vhd` / `circuit.in`) alongside testbench stimulus (`testbench.sv` / `testbench.vhd` / `solve.in`).
-* **`eda-dark` Theme:** Tailored dark theme with clear contrast, font ligatures, line highlights, and syntax coloring.
-* **Global Hotkeys:** <kbd>Ctrl</kbd> + <kbd>Enter</kbd> to simulate, <kbd>Ctrl</kbd> + <kbd>S</kbd> to save, <kbd>Ctrl</kbd> + <kbd>O</kbd> to load folder, and <kbd>Ctrl</kbd> + <kbd>H</kbd> to open the SEQUEL Hub.
-
-### 3. 📈 Interactive High-DPI Waveform Viewer
-* **Drag-and-Drop Signal Reordering:** Drag any signal handle (`≡`) up or down to reorder nets dynamically; the timing diagram automatically updates in sync.
-* **Digital Pulse & Bus Diamond Rendering:** 1-bit square pulses and multi-bit buses with decoded hex/dec/bin data labels.
-* **Analog Waveform Bridge:** Visualizes continuous voltages and currents from SEQUEL circuit simulations.
-* **Time Cursor & Scrubbing:** Scrub the canvas to inspect values at exact timestamps.
-* **Configurable Radix:** Switch between **HEX**, **BIN**, **DEC**, and **ASCII**.
-* **Snapshot Export:** Export high-resolution PNG images of waveforms for reports.
-
-### 4. 🔌 Power Electronics DSP & Mixed-Signal Template Library
-Includes ready-to-run HDL and circuit templates:
-* **Space Vector PWM (SVPWM):** 3-Phase sector synthesizer and carrier modulation for inverters.
-* **Dead-Time & Complementary PWM Generator:** High-side/low-side gate driver with shoot-through interlock protection.
-* **Delta-Sigma 1-bit DAC / Modulator:** Error-feedback noise-shaping digital-to-analog converter.
-* **DC-DC Buck Converter (SSW):** Periodic steady state solved in 3 cycles using SEQUEL.
-* **IC 555 Timer Astable Multivibrator:** Mixed analog/digital multivibrator oscillation.
-* **RC Step & RLC Resonance:** Transient and AC step responses.
-
-### 5. 🎬 SEQUEL Hub: 443 Circuits & 216 GSEIM Animations
-Press <kbd>Ctrl</kbd> + <kbd>H</kbd> (or click **`🔌 SEQUEL Hub`**) to access:
-* **443 Pre-Built Topologies:** Categorized into DC-DC, Inverters, Rectifiers, Resonant Converters, Motor Drives, Solar MPPT, and Active Filters with one-click *"⚡ Load in Editor"* and direct links to theory PDFs.
-* **216 Interactive GSEIM Animations:** Embedded HTML simulations for Space Vector trajectories, PWM switching, PLL synchronization, and 3-phase waveforms.
-* **IIT Bombay Lecture Slides:** Embedded manuals and slide decks on numerical simulation techniques.
-
----
-
-## 🚀 Quick Start
-
-### Option 1: Run Locally via Node.js
 ```bash
-# Clone the repository
-git clone git@github.com:punitr2007/Verilog_Tool.git
-cd Verilog_Tool
-
-# Install dependencies
 npm install
-
-# Launch the EDA Studio
-npm start
+npm start            # http://127.0.0.1:4500
 ```
-Open **`http://localhost:4500`** in your browser.
 
----
+The local server listens on 127.0.0.1 only, because it can read and write folders on your computer.
+`./launch.sh` starts it and opens the browser.
 
-### Option 2: Run as Native Desktop App (Tauri v2 + Rust)
+## Desktop app
+
 ```bash
-# Install Tauri CLI & run desktop dev mode
-npm run desktop
-
-# Build standalone release binary (~15MB)
-npm run desktop:build
+npm run desktop          # development
+npm run desktop:build    # installers in src-tauri/target/release/bundle/
 ```
 
----
+## The website (GitHub Pages)
 
-## 🌐 Universal Web Deployment
+`.github/workflows/deploy.yml` publishes `public/` on every push to `main`. It first runs
+`node scripts/build-examples.mjs`, which writes `public/examples/index.json` from the tracked folders in
+`workspace/`. Only folders committed to git are published.
 
-### Deploy to GitHub Pages (Automated via GitHub Actions)
-This repository includes a pre-configured GitHub Actions workflow in [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml).
+Verilog runs in the visitor's browser: the first run downloads Icarus Verilog (about 2.8 MB, cached after that).
+Code is not uploaded anywhere.
 
-1. Push code to the `main` branch:
-   ```bash
-   git push origin main
-   ```
-2. In your GitHub repository:
-   - Go to **Settings** ➔ **Pages**.
-   - Under **Build and deployment** ➔ **Source**, select **GitHub Actions**.
-3. Your web IDE will be live at:
-   `https://punitr2007.github.io/Verilog_Tool/`
+## Optional simulation server (VHDL on the website)
 
----
+GHDL does not run in a browser. To offer VHDL on the website, run the server in public mode somewhere and enter its
+address in Settings (or open the site with `?server=https://…`).
 
-### Deploy to Vercel
-This repository includes [`vercel.json`](vercel.json) for instant zero-configuration deployment:
-
-1. Import the repository `punitr2007/Verilog_Tool` on [Vercel](https://vercel.com/new).
-2. Framework Preset: **Other**.
-3. Output Directory: **`public`**.
-4. Click **Deploy**.
-
----
-
-## 📂 Project Structure
-
-```text
-Verilog_Tool/
-├── public/                                   # Universal Static Frontend
-│   ├── index.html                            # Main IDE interface & SEQUEL Hub modal
-│   ├── app.js                                # Application logic & Monaco orchestrator
-│   ├── waveform.js                           # High-performance waveform & timing canvas
-│   ├── schematic.js                          # RTL schematic visualizer
-│   ├── styles.css                            # Modern CollectUI / dark IDE design system
-│   └── sequel_hub/                           # 443 circuit index, 216 animations & PDF docs
-│
-├── sequel_engine/                            # Embedded 64-bit Linux SEQUEL simulation kernel
-│   ├── exec/                                 # sqlcppmain_fixed_static & sqlcppprep_fixed_static
-│   ├── .sqlaux/                              # Element description lists (.lst)
-│   └── .sqllib/                              # Model libraries (.lib)
-│
-├── src-tauri/                                # Tauri v2 Native Desktop Rust Backend
-│   ├── src/lib.rs                            # Native IPC simulation & file management
-│   ├── src/main.rs                           # Desktop entry point
-│   └── tauri.conf.json                       # Tauri desktop application configuration
-│
-├── workspace/                                # Built-in project workspaces (.sv, .vhd, .in)
-│   ├── 01_basic_gates/                       # SystemVerilog basic logic gates
-│   ├── 02_counter_4bit/                      # 4-bit synchronous counter
-│   ├── 03_fsm_detector/                      # Sequence detector FSM
-│   ├── 05_vhdl_logic_gates/                  # VHDL-2008 logic gates
-│   ├── 06_sequel_buck_ssw/                   # SEQUEL DC-DC Buck Converter (SSW)
-│   ├── 07_sv_svpwm/                          # SystemVerilog Space Vector PWM
-│   └── 08_sv_deadtime_pwm/                   # SystemVerilog Dead-Time PWM Gate Driver
-│
-├── server.js                                 # Express simulation server & API bridge
-├── vercel.json                               # Vercel deployment configuration
-├── .github/workflows/deploy.yml              # GitHub Actions deploy workflow
-└── README.md                                 # This documentation file
+```bash
+docker build -t hdl-eda-studio-server .
+docker run -p 8080:8080 -e ALLOWED_ORIGINS=https://<your-user>.github.io hdl-eda-studio-server
 ```
 
----
+`fly.toml` deploys the same image to Fly.io (`fly launch --copy-config --no-deploy && fly deploy`). In public mode
+the server:
 
-## 📜 License
+- offers only `GET /api/health` and `POST /api/simulate`; opening, saving and GTKWave are off;
+- writes each request's files to its own temporary folder, runs the tools without a shell, and deletes the folder;
+- stops compiles after 15 s and runs after 10 s, caps requests at 1 MB and 30 runs per minute per address;
+- answers cross-origin requests only from `ALLOWED_ORIGINS`.
 
-Distributed under the **MIT License**. See [`LICENSE`](LICENSE) for details.
+## Project layout
+
+```
+public/                  the IDE (static; this is what GitHub Pages serves)
+  index.html, styles.css, app.js
+  engines/               engine selection, the WebAssembly worker, file pairing
+  vendor/iverilog/       Icarus Verilog for the browser (GPL-2.0, see SOURCE.md)
+  waveform.js            VCD parser and waveform canvas
+  schematic.js           RTL schematic (SVG)
+server.js                local server and public simulation server
+lib/examples.js          builds the example catalogue from workspace/
+scripts/                 build-examples.mjs, parity.mjs
+src-tauri/               desktop app (Rust)
+workspace/               lab experiments and starter examples
+docs/WORKLOG.md          what changed, why, and how it was checked
+```
+
+## Licence
+
+MIT for this project (`LICENSE`). The vendored Icarus Verilog WebAssembly build in `public/vendor/iverilog/` is
+GPL-2.0-or-later; its source and build recipe are listed in `public/vendor/iverilog/SOURCE.md`.

@@ -1,10 +1,13 @@
 {
   "name": "hdl-eda-studio",
-  "version": "2.1.0",
-  "description": "Unified SystemVerilog, VHDL & SEQUEL Mixed-Signal IDE with Monaco Editor & Interactive Waveform Viewer",
-  "main": "app.js",
+  "version": "3.0.0",
+  "description": "Verilog and VHDL IDE: Monaco editors, Icarus Verilog in the browser (WebAssembly), optional GHDL server, waveform viewer and RTL schematic",
+  "main": "server.js",
   "scripts": {
-    "start": "node app.js",
+    "start": "node server.js",
+    "start:public": "PUBLIC_MODE=1 node server.js",
+    "build:examples": "node scripts/build-examples.mjs",
+    "test:parity": "node scripts/parity.mjs",
     "tauri": "tauri",
     "desktop": "tauri dev",
     "desktop:build": "tauri build"
@@ -15,5 +18,8 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.11.4"
+  },
+  "engines": {
+    "node": ">=18"
   }
 }

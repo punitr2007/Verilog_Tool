@@ -1,1202 +1,1047 @@
-/**
- * HDL EDA Studio - Core Application Logic
- * Unified SystemVerilog, VHDL & SEQUEL Mixed-Signal Workstation
- */
+// HDL EDA Studio: the IDE shell.
+//
+// A "project" is one folder: its files, which file is the design under test and which is
+// the testbench. Projects come from the example catalogue (examples/index.json), from a
+// folder on disk (local server or desktop app) or from files picked in the browser.
+// Edits are kept per project in this browser until saved, so nothing is lost on reload.
 
+import { Engines, ensureDump, isTauri, loadSettings, saveSettings } from './engines/engines.js';
+import { classify, designFor, langOf, isTestbench } from './engines/pairs.js';
+
+const $ = (id) => document.getElementById(id);
+const MONACO_BASE = 'https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.45.0/min/';
+const LAST_PROJECT_KEY = 'hdl-eda-studio.last';
+const THEME_KEY = 'hdl-eda-studio.theme';
+const DRAFT_PREFIX = 'hdl-eda-studio.draft.';
+const DEFAULT_PROJECT = 'exp04_bin_to_gray';
+
+const state = {
+  catalogue: [],
+  project: null,        // { id, title, source, diskPath, lang, files: Map(name -> {original, content}), design, testbench }
+  result: null,         // last simulation result
+  running: false,
+  tab: 'waveform',
+  logTimes: [],         // [{ el, t }] output lines with a simulation time, in display units
+  editorsReady: null
+};
+
+const engines = new Engines();
 let designEditor = null;
 let testbenchEditor = null;
-let waveformEngine = null;
-let schematicEngine = null;
-let currentLanguage = 'verilog'; // 'verilog', 'vhdl', or 'sequel'
-let examplesData = {};
-let currentProjectPath = 'workspace/01_basic_gates';
-let currentProjectFiles = [];
-let activeDesignFileName = 'design.sv';
-let activeTestbenchFileName = 'testbench.sv';
+let waveform = null;
+let schematic = null;
 
-// Format project path for display (clean relative path, strips user home / local machine paths)
-function formatDisplayPath(pathStr) {
-  if (!pathStr || typeof pathStr !== 'string') return 'workspace/01_basic_gates';
-  const norm = pathStr.replace(/\\/g, '/');
-  const wsIdx = norm.indexOf('workspace/');
-  if (wsIdx !== -1) {
-    return norm.substring(wsIdx);
-  }
-  return norm.replace(/^\/home\/[^/]+\/[^/]+\/[^/]+\/Verilog_Tool\/?/, '')
-             .replace(/^\/var\/task\/?/, '')
-             .replace(/^\/tmp\/?/, '') || 'workspace/01_basic_gates';
-}
+// ---------------------------------------------------------------------------
+// Boot
 
-// SEQUEL Hub State
-let sequelCircuits = [];
-let sequelAnimations = [];
-let currentHubTab = 'circuits';
+document.addEventListener('DOMContentLoaded', async () => {
+  waveform = new WaveformEngine($('waveform-viewport'), $('signal-list'), $('timeline-header'));
+  waveform.onCursorChange = highlightLogAtCursor;
+  schematic = new RTLSchematicEngine('schematic-container');
+  forwardSignalListWheel();
 
-// Detection for Tauri Desktop Environment
-function isTauri() {
-  return Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__);
-}
+  bindShell();
+  bindResults();
+  bindDialogs();
+  bindKeys();
+  syncThemeButton();
 
-// Client-side VCD synthesizer for static web demo mode (GitHub Pages / Vercel)
-function generateClientSideDemoVCD(payload) {
-  const isSequel = payload.lang === 'sequel';
-  const isVHDL = payload.lang === 'vhdl';
-  const design = payload.design || '';
+  state.editorsReady = initMonaco();
+  setFinding('Checking which engines are available…', 'busy');
 
-  if (isSequel) {
-    let vcd = `$date\n   Sun Sep 27 2026\n$end\n$version\n   SEQUEL Engine Client Web Bridge\n$end\n$timescale\n   1us\n$end\n$scope module sequel_sim $end\n$var real 64 ! v_out $end\n$var real 64 " i_ind $end\n$var real 64 # v_sw $end\n$upscope $end\n$enddefinitions $end\n$dumpvars\n#0\nr0.00 !\nr0.00 "\nr24.00 #\n`;
-    for (let t = 1; t <= 100; t++) {
-      const v_val = (12.0 * (1 - Math.exp(-t / 25)) + Math.sin(t * 0.8) * 0.18).toFixed(3);
-      const i_val = (2.4 * (1 - Math.exp(-t / 20)) + (t % 5 < 3 ? 0.35 : -0.35) * Math.exp(-t / 50)).toFixed(3);
-      const v_sw = (t % 10 < 5 ? 24.0 : 0.0).toFixed(1);
-      vcd += `#${t * 2}\nr${v_val} !\nr${i_val} "\nr${v_sw} #\n`;
-    }
-    return {
-      success: true,
-      stage: 'simulation',
-      stdout: `[SEQUEL Engine]: Mixed-signal transient simulation completed.\nOutput: 100 time steps.\nSignals: v_out (12V DC Output), i_ind (2.4A Inductor Current), v_sw (24V PWM Switch Node).`,
-      stderr: '',
-      vcdContent: vcd,
-      hasVcd: true,
-      executionTimeMs: 12
-    };
-  }
+  const [catalogue] = await Promise.all([loadCatalogue(), engines.init()]);
+  state.catalogue = catalogue;
+  renderCatalogue();
+  engines.browser.onProgress = onDownloadProgress;
 
-  // Digital PWM / Gates / Counter VCD fallback
-  let vcd = `$date\n   Sun Sep 27 2026\n$end\n$version\n   HDL Client Web Simulator\n$end\n$timescale\n   1ns\n$end\n$scope module tb $end\n$var wire 1 ! clk $end\n$var wire 1 " pwm_in $end\n$var wire 1 # pwm_high $end\n$var wire 1 $ pwm_low $end\n$var wire 4 % count [3:0] $end\n$upscope $end\n$enddefinitions $end\n$dumpvars\n#0\n0!\n0"\n0#\n0$\nb0000 %\n`;
-  for (let t = 1; t <= 40; t++) {
-    const clk = t % 2 === 0 ? 1 : 0;
-    const pwm_in = t > 6 && t < 22 ? 1 : 0;
-    const pwm_high = t > 9 && t < 22 ? 1 : 0;
-    const pwm_low = (t <= 6 || t > 25) && t > 2 ? 1 : 0;
-    const cnt = (Math.floor(t / 2) % 16).toString(2).padStart(4, '0');
-    vcd += `#${t * 10}\n${clk}!\n${pwm_in}"\n${pwm_high}#\n${pwm_low}$\nb${cnt} %\n`;
-  }
-
-  return {
-    success: true,
-    stage: 'simulation',
-    stdout: `[Web Simulator]: Compilation & Simulation executed successfully.\nTimescale: 1ns / 1ps\nSignals captured: clk, pwm_in, pwm_high, pwm_low, count[3:0]\n(Note: Full native Icarus/GHDL/SEQUEL compiler active when running locally).`,
-    stderr: '',
-    vcdContent: vcd,
-    hasVcd: true,
-    executionTimeMs: 8
-  };
-}
-
-// Unified Backend Bridge (Tauri Rust IPC <-> Web Express API <-> Static Fallback)
-const Backend = {
-  async runSimulation(payload) {
-    if (isTauri()) {
-      return await window.__TAURI__.core.invoke('run_simulation', {
-        design: payload.design,
-        testbench: payload.testbench,
-        targetDir: payload.targetDir,
-        lang: payload.lang,
-        designFileName: payload.designFileName,
-        testbenchFileName: payload.testbenchFileName
-      });
-    }
-    try {
-      const res = await fetch('/api/simulate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      if (res.ok) {
-        return await res.json();
-      }
-      throw new Error(`Server returned ${res.status}`);
-    } catch (err) {
-      // Fallback to client-side simulator when hosted on static GitHub Pages or Vercel
-      return generateClientSideDemoVCD(payload);
-    }
-  },
-
-  async loadProject(dirPath, lang, designFile, testbenchFile) {
-    if (isTauri()) {
-      return await window.__TAURI__.core.invoke('load_project', {
-        dirPath,
-        lang,
-        designFile,
-        testbenchFile
-      });
-    }
-    try {
-      let url = `/api/project/load?path=${encodeURIComponent(dirPath)}&lang=${lang}`;
-      if (designFile) url += `&designFile=${encodeURIComponent(designFile)}`;
-      if (testbenchFile) url += `&testbenchFile=${encodeURIComponent(testbenchFile)}`;
-      const res = await fetch(url);
-      if (res.ok) return await res.json();
-      throw new Error('API unavailable');
-    } catch (err) {
-      const def = STATIC_EXAMPLES[lang] || STATIC_EXAMPLES.verilog;
-      const first = Object.values(def)[0];
-      return {
-        success: true,
-        dirPath: formatDisplayPath(dirPath) || 'workspace/01_basic_gates',
-        lang,
-        files: [],
-        activeDesignFile: lang === 'vhdl' ? 'design.vhd' : (lang === 'sequel' ? 'circuit.in' : 'design.sv'),
-        activeTestbenchFile: lang === 'vhdl' ? 'testbench.vhd' : (lang === 'sequel' ? 'solve.in' : 'testbench.sv'),
-        design: first ? first.design : '',
-        testbench: first ? first.testbench : '',
-        hasVcd: true
-      };
-    }
-  },
-
-  async saveProject(dirPath, design, testbench, lang, designFileName, testbenchFileName) {
-    if (isTauri()) {
-      return await window.__TAURI__.core.invoke('save_project', {
-        dirPath,
-        design,
-        testbench,
-        lang,
-        designFileName,
-        testbenchFileName
-      });
-    }
-    const res = await fetch('/api/project/save', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ dirPath, design, testbench, lang, designFileName, testbenchFileName })
-    });
-    return await res.json();
-  },
-
-  async launchGTKWave(targetDir) {
-    if (isTauri()) {
-      try {
-        const msg = await window.__TAURI__.core.invoke('launch_gtkwave', { targetDir });
-        return { success: true, message: msg };
-      } catch (err) {
-        return { success: false, error: err };
-      }
-    }
-    const res = await fetch('/api/open-gtkwave', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ targetDir })
-    });
-    return await res.json();
-  },
-
-  async selectFolder() {
-    if (isTauri()) {
-      try {
-        return await window.__TAURI__.core.invoke('select_folder');
-      } catch (e) {
-        return null;
-      }
-    }
-    return null;
-  }
-};
-
-// Built-in offline fallback templates
-const STATIC_EXAMPLES = {
-  verilog: {
-    logic_gates: {
-      title: "Basic Logic Gates (SV)",
-      description: "AND, OR, NOT, NAND, NOR, XOR, XNOR implementation with stimulus testbench",
-      design: `// SystemVerilog: Basic Logic Gates\nmodule basic_gates (\n    input a, \n    input b,\n    output yAND,\n    output yOR,\n    output yNOT,\n    output yNAND,\n    output yNOR,\n    output yXOR,\n    output yXNOR\n);\n\n    assign yAND  = a & b;       // AND gate\n    assign yOR   = a | b;       // OR gate\n    assign yNOT  = ~a;          // NOT gate\n    assign yNAND = ~(a & b);    // NAND gate\n    assign yNOR  = ~(a | b);    // NOR gate\n    assign yXOR  = a ^ b;       // XOR gate\n    assign yXNOR = ~(a ^ b);    // XNOR gate\n\nendmodule\n`,
-      testbench: `\`timescale 1ns/1ps\n\nmodule tb_basic_gates;\n    reg a, b;\n    wire yAND, yOR, yNOT, yNAND, yNOR, yXOR, yXNOR;\n\n    basic_gates uut (\n        .a(a), .b(b),\n        .yAND(yAND), .yOR(yOR), .yNOT(yNOT),\n        .yNAND(yNAND), .yNOR(yNOR), .yXOR(yXOR), .yXNOR(yXNOR)\n    );\n\n    initial begin\n        $dumpfile("dump.vcd");\n        $dumpvars(0, tb_basic_gates);\n        a = 0; b = 0; #10;\n        a = 0; b = 1; #10;\n        a = 1; b = 0; #10;\n        a = 1; b = 1; #10;\n        $finish;\n    end\nendmodule\n`
-    },
-    sv_deadtime_pwm: {
-      title: "⚡ Dead-Time PWM Driver (Power Stage)",
-      description: "Complementary High-Side / Low-Side PWM generator with shoot-through protection",
-      design: `// Power Electronics: Complementary PWM Generator with Configurable Dead-Time\nmodule deadtime_pwm #(\n    parameter int DEAD_TIME_TICKS = 4\n)(\n    input  logic clk,\n    input  logic rst_n,\n    input  logic pwm_in,\n    output logic pwm_high,\n    output logic pwm_low\n);\n    logic [3:0] dt_cnt_high, dt_cnt_low;\n    always_ff @(posedge clk or negedge rst_n) begin\n        if (!rst_n) begin\n            pwm_high <= 1'b0; pwm_low <= 1'b0;\n            dt_cnt_high <= '0; dt_cnt_low <= '0;\n        end else begin\n            if (pwm_in) begin\n                pwm_low <= 1'b0; dt_cnt_low <= '0;\n                if (dt_cnt_high < DEAD_TIME_TICKS) begin\n                    dt_cnt_high <= dt_cnt_high + 1'b1;\n                    pwm_high <= 1'b0;\n                end else pwm_high <= 1'b1;\n            end else begin\n                pwm_high <= 1'b0; dt_cnt_high <= '0;\n                if (dt_cnt_low < DEAD_TIME_TICKS) begin\n                    dt_cnt_low <= dt_cnt_low + 1'b1;\n                    pwm_low <= 1'b0;\n                end else pwm_low <= 1'b1;\n            end\n        end\n    end\nendmodule\n`,
-      testbench: `\`timescale 1ns/1ps\n\nmodule testbench;\n    logic clk, rst_n, pwm_in, pwm_high, pwm_low;\n    deadtime_pwm #(.DEAD_TIME_TICKS(3)) uut (.clk(clk), .rst_n(rst_n), .pwm_in(pwm_in), .pwm_high(pwm_high), .pwm_low(pwm_low));\n    always #5 clk = ~clk;\n    initial begin\n        $dumpfile("dump.vcd"); $dumpvars(0, testbench);\n        clk = 0; rst_n = 0; pwm_in = 0; #15 rst_n = 1;\n        #10 pwm_in = 1; #50 pwm_in = 0; #60 pwm_in = 1; #70 pwm_in = 0; #50; $finish;\n    end\nendmodule\n`
-    }
-  },
-  vhdl: {
-    logic_gates_vhdl: {
-      title: "Basic Logic Gates (VHDL)",
-      description: "AND, OR, NOT, NAND, NOR, XOR, XNOR entity & architecture",
-      design: `-- VHDL: Basic Logic Gates\nlibrary IEEE;\nuse IEEE.STD_LOGIC_1164.ALL;\n\nentity basic_gates is\n    Port ( a, b, c : in STD_LOGIC; y_and, y_or, y_nand, y_nor, y_xor, y_xnor : out STD_LOGIC );\nend basic_gates;\n\narchitecture Dataflow of basic_gates is\nbegin\n    y_and  <= a and b;\n    y_or   <= a or b;\n    y_nand <= not (a and b);\n    y_nor  <= not (a or b);\n    y_xor  <= a xor b;\n    y_xnor <= not (a xor b);\nend Dataflow;\n`,
-      testbench: `-- VHDL Testbench\nlibrary IEEE;\nuse IEEE.STD_LOGIC_1164.ALL;\n\nentity testbench is\nend testbench;\n\narchitecture Behavioral of testbench is\n    signal a, b, c : STD_LOGIC := '0';\n    signal y_and, y_or, y_nand, y_nor, y_xor, y_xnor : STD_LOGIC;\nbegin\n    dut: entity work.basic_gates port map (a=>a, b=>b, c=>c, y_and=>y_and, y_or=>y_or, y_nand=>y_nand, y_nor=>y_nor, y_xor=>y_xor, y_xnor=>y_xnor);\n    process begin\n        a <= '0'; b <= '0'; wait for 10 ns;\n        a <= '0'; b <= '1'; wait for 10 ns;\n        a <= '1'; b <= '0'; wait for 10 ns;\n        a <= '1'; b <= '1'; wait for 10 ns;\n        wait;\n    end process;\nend Behavioral;\n`
-    }
-  },
-  sequel: {
-    buck_converter_ssw: {
-      title: "🔌 Buck Converter (SSW Solver)",
-      description: "DC-DC Buck Converter solved in 3 cycles using Steady-State Waveform algorithm",
-      design: `title: Buck Converter Steady-State Analysis (SEQUEL)\n\nbegin_circuit\n   eelement name=vdc type=vsrcdc p=in n=gnd vdc=24.0\n   eelement name=sw type=s p=in n=sw_node p_c=gate n_c=gnd ron=0.05 roff=1e6\n   eelement name=vgate type=vsrcp p=gate n=gnd v0=0 v1=10 t1=0 t2=10u t3=10u t4=20u period=20u\n   eelement name=d1 type=d p=gnd n=sw_node ron=0.05 roff=1e6 vd=0.7\n   eelement name=l1 type=l p=sw_node n=out l=100u\n   eelement name=c1 type=c p=out n=gnd c=47u\n   eelement name=rload type=r p=out n=gnd r=10\n   refnode=gnd\n   outvar: v_out=v1_of_c1 i_ind=i1_of_l1 v_sw=v1_of_sw\nend_circuit\n`,
-      testbench: `begin_solve\n   solve_type=startup\n   initial_sol initialize\n   set_stparm v0sv_of_c1=12.0\n   method: t_startup=0\nend_solve\n\nbegin_solve\n   solve_type=trns\n   initial_sol previous\n   begin_output\n      filename=buck.dat\n      variables: v_out i_ind v_sw\n   end_output\n   method: trapezoidal=yes\n+    t_start=0 t_end=200u delt_const=0.2u\nend_solve\nend_cf\n`
-    },
-    rc_transient: {
-      title: "🔌 RC Step Response & Capacitor Charging",
-      description: "First-order RC circuit step response simulation",
-      design: `title: RC Circuit Transient Response\n\nbegin_circuit\n   eelement name=v1 type=vsrcdc p=b n=a vdc=10.0\n   eelement name=r1 type=r p=b n=c r=5\n   eelement name=c1 type=c p=c n=a c=1\n   refnode=a\n   outvar: vc=v1_of_c1 ic=i1_of_r1\nend_circuit\n`,
-      testbench: `begin_solve\n   solve_type=startup\n   initial_sol initialize\n   set_stparm v0sv_of_c1=0.0\n   method: t_startup=0\nend_solve\n\nbegin_solve\n   solve_type=trns\n   initial_sol previous\n   begin_output\n      filename=rc_sim.dat\n      variables: vc ic\n   end_output\n   method: trapezoidal=yes\n+    t_start=0 t_end=25 delt_const=0.2\nend_solve\nend_cf\n`
-    }
-  }
-};
-
-// Toast Notification Manager
-const Toast = {
-  container: null,
-  maxToasts: 4,
-
-  init() {
-    this.container = document.getElementById('toast-container');
-  },
-
-  show(type = 'info', title = '', message = '', duration = 4000) {
-    if (!this.container) this.init();
-    if (!this.container) return;
-
-    while (this.container.children.length >= this.maxToasts) {
-      this.container.removeChild(this.container.firstElementChild);
-    }
-
-    const toast = document.createElement('div');
-    toast.className = `toast toast-${type}`;
-    const icons = { success: '✅', error: '❌', warning: '⚠️', info: 'ℹ️' };
-
-    toast.innerHTML = `
-      <div class="toast-icon">${icons[type] || 'ℹ️'}</div>
-      <div class="toast-content">
-        ${title ? `<div class="toast-title">${title}</div>` : ''}
-        <div class="toast-message">${message}</div>
-      </div>
-    `;
-
-    toast.addEventListener('click', () => {
-      toast.classList.add('removing');
-      setTimeout(() => toast.remove(), 200);
-    });
-
-    this.container.appendChild(toast);
-
-    if (duration > 0) {
-      setTimeout(() => {
-        if (toast.parentElement) {
-          toast.classList.add('removing');
-          setTimeout(() => toast.remove(), 200);
-        }
-      }, duration);
-    }
-  }
-};
-
-// Initialization
-document.addEventListener('DOMContentLoaded', () => {
-  Toast.init();
-  initWaveform();
-  initSchematic();
-  initMonaco();
-  initUIEvents();
-  initSequelHub();
-  initGlobalShortcuts();
+  await state.editorsReady.catch(() => null);
+  const last = safeGet(LAST_PROJECT_KEY);
+  const start = state.catalogue.find((e) => e.id === last) || state.catalogue.find((e) => e.id === DEFAULT_PROJECT) || state.catalogue[0];
+  if (start) openExample(start, { run: true });
+  else setFinding('No examples found. Open a folder to start.', null);
 });
 
-function initWaveform() {
-  const canvasContainer = document.getElementById('waveform-viewport');
-  const signalList = document.getElementById('signal-list');
-  const timelineHeader = document.getElementById('timeline-header');
-  waveformEngine = new WaveformEngine(canvasContainer, signalList, timelineHeader);
+function safeGet(k) { try { return localStorage.getItem(k); } catch (_) { return null; } }
+function safeSet(k, v) { try { localStorage.setItem(k, v); } catch (_) { /* storage full or blocked */ } }
+function safeDel(k) { try { localStorage.removeItem(k); } catch (_) { /* ignore */ } }
+
+async function loadCatalogue() {
+  try {
+    const r = await fetch('examples/index.json', { cache: 'no-cache' });
+    if (!r.ok) throw new Error(String(r.status));
+    return await r.json();
+  } catch (_) {
+    return [];
+  }
 }
 
-function initSchematic() {
-  schematicEngine = new RTLSchematicEngine('schematic-container');
-}
+// ---------------------------------------------------------------------------
+// Monaco
 
 function initMonaco() {
-  require.config({ paths: { vs: 'https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.45.0/min/vs' } });
-
-  require(['vs/editor/editor.main'], function () {
-    monaco.editor.defineTheme('eda-dark', {
-      base: 'vs-dark',
-      inherit: true,
-      rules: [
-        { token: 'keyword', foreground: '38bdf8', fontStyle: 'bold' },
-        { token: 'type', foreground: 'a855f7' },
-        { token: 'identifier', foreground: 'f8fafc' },
-        { token: 'number', foreground: 'fbbf24' },
-        { token: 'string', foreground: '34d399' },
-        { token: 'comment', foreground: '64748b', fontStyle: 'italic' },
-        { token: 'operator', foreground: 'f43f5e' }
-      ],
-      colors: {
-        'editor.background': '#080c14',
-        'editor.foreground': '#f8fafc',
-        'editor.lineHighlightBackground': '#121b2d',
-        'editorLineNumber.foreground': '#475569',
-        'editorLineNumber.activeForeground': '#38bdf8',
-        'editorIndentGuide.background': '#1e293b',
-        'editorIndentGuide.activeBackground': '#334155',
-        'editorCursor.foreground': '#38bdf8',
-        'editor.selectionBackground': '#1e3a8a80',
-        'editor.inactiveSelectionBackground': '#1e293b80'
-      }
-    });
-
-    const editorOptions = {
-      language: 'systemverilog',
-      theme: 'eda-dark',
-      fontSize: 13,
-      fontFamily: "'JetBrains Mono', 'Fira Code', Consolas, monospace",
-      minimap: { enabled: false },
-      scrollBeyondLastLine: false,
-      automaticLayout: true,
-      tabSize: 4,
-      lineNumbers: 'on',
-      renderLineHighlight: 'all',
-      fontLigatures: true,
-      padding: { top: 8, bottom: 8 }
+  return new Promise((resolve, reject) => {
+    if (typeof require === 'undefined') { reject(new Error('Monaco loader missing')); return; }
+    window.MonacoEnvironment = {
+      getWorkerUrl: () => `data:text/javascript;charset=utf-8,${encodeURIComponent(
+        `self.MonacoEnvironment={baseUrl:'${MONACO_BASE}'};importScripts('${MONACO_BASE}vs/base/worker/workerMain.js');`)}`
     };
-
-    // Design Editor
-    designEditor = monaco.editor.create(document.getElementById('design-editor'), {
-      ...editorOptions,
-      value: `// SystemVerilog Design Module\nmodule logic_gates (\n    input  logic A,\n    input  logic B,\n    output logic out_and\n);\n    assign out_and = A & B;\nendmodule\n`
-    });
-
-    // Testbench Editor
-    testbenchEditor = monaco.editor.create(document.getElementById('testbench-editor'), {
-      ...editorOptions,
-      value: `\`timescale 1ns/1ps\n\nmodule testbench;\n    logic A, B, out_and;\n\n    logic_gates dut (.A(A), .B(B), .out_and(out_and));\n\n    initial begin\n        $dumpfile("dump.vcd");\n        $dumpvars(0, testbench);\n        A = 0; B = 0; #10;\n        A = 1; B = 1; #10;\n        $finish;\n    end\nendmodule\n`
-    });
-
-    const runAction = {
-      id: 'run-simulation',
-      label: 'Run Simulation',
-      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter],
-      run: () => runSimulation()
-    };
-
-    const saveAction = {
-      id: 'save-project',
-      label: 'Save Project',
-      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS],
-      run: () => saveProjectToDisk()
-    };
-
-    designEditor.addAction(runAction);
-    designEditor.addAction(saveAction);
-    testbenchEditor.addAction(runAction);
-    testbenchEditor.addAction(saveAction);
-
-    fetchExamples();
-    loadProjectFromDisk();
-  });
-}
-
-function initGlobalShortcuts() {
-  window.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-      e.preventDefault();
-      saveProjectToDisk();
-    }
-    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-      e.preventDefault();
-      runSimulation();
-    }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
-      e.preventDefault();
-      openFolderModal();
-    }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'h') {
-      e.preventDefault();
-      openSequelHub();
-    }
-  });
-}
-
-function openFolderModal() {
-  const modal = document.getElementById('folder-modal');
-  if (modal) {
-    document.getElementById('folder-path-input').value = formatDisplayPath(currentProjectPath);
-    modal.classList.add('active');
-  }
-}
-
-function closeFolderModal() {
-  const modal = document.getElementById('folder-modal');
-  if (modal) modal.classList.remove('active');
-}
-
-function openSequelHub() {
-  const modal = document.getElementById('sequel-hub-modal');
-  if (modal) {
-    modal.classList.add('active');
-    loadSequelHubData();
-  }
-}
-
-function closeSequelHub() {
-  const modal = document.getElementById('sequel-hub-modal');
-  if (modal) modal.classList.remove('active');
-}
-
-function initUIEvents() {
-  const btnModeVerilog = document.getElementById('btn-mode-verilog');
-  const btnModeVhdl = document.getElementById('btn-mode-vhdl');
-  const btnModeSequel = document.getElementById('btn-mode-sequel');
-
-  btnModeVerilog.addEventListener('click', () => {
-    if (currentLanguage !== 'verilog') {
-      [btnModeVerilog, btnModeVhdl, btnModeSequel].forEach(b => b.classList.remove('active'));
-      btnModeVerilog.classList.add('active');
-      switchLanguageMode('verilog');
-    }
-  });
-
-  btnModeVhdl.addEventListener('click', () => {
-    if (currentLanguage !== 'vhdl') {
-      [btnModeVerilog, btnModeVhdl, btnModeSequel].forEach(b => b.classList.remove('active'));
-      btnModeVhdl.classList.add('active');
-      switchLanguageMode('vhdl');
-    }
-  });
-
-  btnModeSequel.addEventListener('click', () => {
-    if (currentLanguage !== 'sequel') {
-      [btnModeVerilog, btnModeVhdl, btnModeSequel].forEach(b => b.classList.remove('active'));
-      btnModeSequel.classList.add('active');
-      switchLanguageMode('sequel');
-    }
-  });
-
-  document.getElementById('btn-run').addEventListener('click', runSimulation);
-  document.getElementById('btn-launch-gtkwave').addEventListener('click', launchGTKWave);
-  document.getElementById('btn-save-local').addEventListener('click', saveProjectToDisk);
-  document.getElementById('btn-open-sequel-hub').addEventListener('click', openSequelHub);
-  document.getElementById('btn-close-sequel-hub').addEventListener('click', closeSequelHub);
-
-  document.getElementById('sequel-hub-modal').addEventListener('click', (e) => {
-    if (e.target === document.getElementById('sequel-hub-modal')) closeSequelHub();
-  });
-
-  document.getElementById('btn-load-local').addEventListener('click', async () => {
-    if (isTauri()) {
-      try {
-        const folder = await Backend.selectFolder();
-        if (folder) {
-          loadProjectFromDisk(folder);
-          return;
-        }
-      } catch (err) {}
-    }
-    openFolderModal();
-  });
-
-  document.getElementById('btn-close-folder-modal').addEventListener('click', closeFolderModal);
-  document.getElementById('folder-modal').addEventListener('click', (e) => {
-    if (e.target === document.getElementById('folder-modal')) closeFolderModal();
-  });
-
-  document.getElementById('btn-confirm-load-folder').addEventListener('click', () => {
-    const inputPath = document.getElementById('folder-path-input').value.trim();
-    if (inputPath) {
-      closeFolderModal();
-      loadProjectFromDisk(inputPath);
-    }
-  });
-
-  document.querySelectorAll('.quick-path-chip').forEach(chip => {
-    chip.addEventListener('click', () => {
-      const p = chip.dataset.path;
-      if (p) {
-        document.getElementById('folder-path-input').value = p;
-        closeFolderModal();
-        loadProjectFromDisk(p);
+    require.config({ paths: { vs: `${MONACO_BASE}vs` } });
+    require(['vs/editor/editor.main'], () => {
+      registerVhdl();
+      defineMonacoThemes();
+      const options = {
+        theme: monacoThemeName(),
+        fontFamily: '"IBM Plex Mono", ui-monospace, Menlo, monospace',
+        fontSize: 13,
+        lineHeight: 20,
+        minimap: { enabled: false },
+        scrollBeyondLastLine: false,
+        automaticLayout: true,
+        tabSize: 4,
+        renderLineHighlight: 'line',
+        padding: { top: 8, bottom: 8 },
+        overviewRulerLanes: 1,
+        scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10 }
+      };
+      designEditor = monaco.editor.create($('design-editor'), options);
+      testbenchEditor = monaco.editor.create($('testbench-editor'), options);
+      for (const ed of [designEditor, testbenchEditor]) {
+        ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, runSimulation);
+        ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, saveProject);
+        ed.onDidChangeModelContent(() => onEdit(ed));
       }
+      resolve();
+    }, (err) => {
+      setFinding('The code editor could not load (it comes from a CDN). Check the network connection and reload.', 'error');
+      reject(err);
     });
   });
+}
 
-  const folderInputPicker = document.getElementById('folder-input-picker');
-  document.getElementById('btn-trigger-folder-picker').addEventListener('click', () => {
-    folderInputPicker.click();
-  });
-
-  folderInputPicker.addEventListener('change', async (e) => {
-    const files = Array.from(e.target.files);
-    if (files.length === 0) return;
-    handleBrowserSelectedFiles(files);
-    closeFolderModal();
-  });
-
-  const filesInputPicker = document.getElementById('files-input-picker');
-  document.getElementById('btn-trigger-files-picker').addEventListener('click', () => {
-    filesInputPicker.click();
-  });
-
-  filesInputPicker.addEventListener('change', async (e) => {
-    const files = Array.from(e.target.files);
-    if (files.length === 0) return;
-    handleBrowserSelectedFiles(files);
-    closeFolderModal();
-  });
-
-  const designSelect = document.getElementById('design-file-select');
-  const tbSelect = document.getElementById('tb-file-select');
-
-  designSelect.addEventListener('change', (e) => {
-    const filename = e.target.value;
-    if (filename) loadProjectFromDisk(currentProjectPath, filename, activeTestbenchFileName);
-  });
-
-  tbSelect.addEventListener('change', (e) => {
-    const filename = e.target.value;
-    if (filename) loadProjectFromDisk(currentProjectPath, activeDesignFileName, filename);
-  });
-
-  document.getElementById('btn-copy-design').addEventListener('click', () => {
-    if (designEditor) {
-      navigator.clipboard.writeText(designEditor.getValue());
-      Toast.show('success', 'Copied', 'Design code copied to clipboard', 2000);
+function registerVhdl() {
+  if (monaco.languages.getLanguages().some((l) => l.id === 'vhdl')) return;
+  monaco.languages.register({ id: 'vhdl', extensions: ['.vhd', '.vhdl'] });
+  monaco.languages.setMonarchTokensProvider('vhdl', {
+    ignoreCase: true,
+    keywords: ['library', 'use', 'entity', 'is', 'port', 'generic', 'end', 'architecture', 'of', 'begin', 'signal', 'variable', 'constant',
+      'process', 'if', 'then', 'else', 'elsif', 'case', 'when', 'others', 'for', 'loop', 'while', 'wait', 'until', 'on', 'map', 'component',
+      'in', 'out', 'inout', 'buffer', 'type', 'subtype', 'array', 'range', 'to', 'downto', 'and', 'or', 'not', 'xor', 'nand', 'nor', 'xnor',
+      'function', 'procedure', 'return', 'package', 'body', 'all', 'report', 'severity', 'assert', 'after', 'generate', 'rising_edge', 'falling_edge'],
+    typeKeywords: ['std_logic', 'std_logic_vector', 'std_ulogic', 'integer', 'natural', 'positive', 'boolean', 'bit', 'bit_vector', 'unsigned', 'signed', 'time', 'real', 'string'],
+    tokenizer: {
+      root: [
+        [/--.*$/, 'comment'],
+        [/"[^"]*"/, 'string'],
+        [/'[01XZUWLH-]'/, 'number'],
+        [/\b\d+(\.\d+)?\b/, 'number'],
+        [/[a-zA-Z_]\w*/, { cases: { '@typeKeywords': 'type', '@keywords': 'keyword', '@default': 'identifier' } }],
+        [/[<>=:/*+&|-]+/, 'operator']
+      ]
     }
-  });
-
-  document.getElementById('btn-clear-design').addEventListener('click', () => {
-    if (designEditor && confirm('Clear Design Editor content?')) {
-      designEditor.setValue('');
-    }
-  });
-
-  document.getElementById('btn-copy-tb').addEventListener('click', () => {
-    if (testbenchEditor) {
-      navigator.clipboard.writeText(testbenchEditor.getValue());
-      Toast.show('success', 'Copied', 'Testbench code copied to clipboard', 2000);
-    }
-  });
-
-  document.getElementById('btn-clear-tb').addEventListener('click', () => {
-    if (testbenchEditor && confirm('Clear Testbench Editor content?')) {
-      testbenchEditor.setValue('');
-    }
-  });
-
-  document.getElementById('example-select').addEventListener('change', (e) => {
-    const key = e.target.value;
-    if (key && examplesData[key]) {
-      const ex = examplesData[key];
-      if (designEditor) designEditor.setValue(ex.design);
-      if (testbenchEditor) testbenchEditor.setValue(ex.testbench);
-      logConsole(`Loaded template: ${ex.title}`);
-      Toast.show('info', 'Template Loaded', ex.title);
-    }
-  });
-
-  const tabWaveformBtn = document.getElementById('tab-waveform-btn');
-  const tabSchematicBtn = document.getElementById('tab-schematic-btn');
-  const tabConsoleBtn = document.getElementById('tab-console-btn');
-  
-  const waveformTab = document.getElementById('waveform-tab');
-  const schematicTab = document.getElementById('schematic-tab');
-  const consoleTab = document.getElementById('console-tab');
-  
-  const waveformControls = document.getElementById('waveform-controls');
-  const schematicControls = document.getElementById('schematic-controls');
-
-  function activateTab(tabName) {
-    [tabWaveformBtn, tabSchematicBtn, tabConsoleBtn].forEach(b => b.classList.remove('active'));
-    [waveformTab, schematicTab, consoleTab].forEach(t => t.classList.remove('active'));
-    
-    waveformControls.style.display = 'none';
-    schematicControls.style.display = 'none';
-
-    if (tabName === 'waveform') {
-      tabWaveformBtn.classList.add('active');
-      waveformTab.classList.add('active');
-      waveformControls.style.display = 'flex';
-      if (waveformEngine) {
-        waveformEngine.resize();
-        waveformEngine.zoomFit();
-      }
-    } else if (tabName === 'schematic') {
-      tabSchematicBtn.classList.add('active');
-      schematicTab.classList.add('active');
-      schematicControls.style.display = 'flex';
-      if (schematicEngine) {
-        if (designEditor) {
-          schematicEngine.render(designEditor.getValue(), currentLanguage);
-        }
-        schematicEngine.zoomFit();
-      }
-    } else if (tabName === 'console') {
-      tabConsoleBtn.classList.add('active');
-      consoleTab.classList.add('active');
-    }
-  }
-
-  tabWaveformBtn.addEventListener('click', () => activateTab('waveform'));
-  tabSchematicBtn.addEventListener('click', () => activateTab('schematic'));
-  tabConsoleBtn.addEventListener('click', () => activateTab('console'));
-
-  document.getElementById('btn-zoom-in').addEventListener('click', () => {
-    if (waveformEngine) waveformEngine.setZoom(waveformEngine.zoom * 1.3);
-  });
-
-  document.getElementById('btn-zoom-out').addEventListener('click', () => {
-    if (waveformEngine) waveformEngine.setZoom(waveformEngine.zoom * 0.77);
-  });
-
-  document.getElementById('btn-zoom-fit').addEventListener('click', () => {
-    if (waveformEngine) waveformEngine.zoomFit();
-  });
-
-  document.getElementById('btn-export-waveform').addEventListener('click', () => {
-    if (waveformEngine) {
-      const ok = waveformEngine.exportImage();
-      if (ok) Toast.show('success', 'Export Complete', 'Waveform image saved to downloads');
-      else Toast.show('error', 'Export Failed', 'Could not export waveform image');
-    }
-  });
-
-  document.getElementById('radix-select').addEventListener('change', (e) => {
-    if (waveformEngine) waveformEngine.setRadix(e.target.value);
-  });
-
-  document.getElementById('btn-schem-zoom-in').addEventListener('click', () => {
-    if (schematicEngine) schematicEngine.setZoom(schematicEngine.zoom * 1.25);
-  });
-
-  document.getElementById('btn-schem-zoom-out').addEventListener('click', () => {
-    if (schematicEngine) schematicEngine.setZoom(schematicEngine.zoom * 0.8);
-  });
-
-  document.getElementById('btn-schem-zoom-fit').addEventListener('click', () => {
-    if (schematicEngine) schematicEngine.zoomFit();
-  });
-
-  document.getElementById('btn-export-schematic-svg').addEventListener('click', () => {
-    if (schematicEngine) {
-      const ok = schematicEngine.exportSVG();
-      if (ok) Toast.show('success', 'SVG Exported', 'Vector RTL schematic downloaded as .svg');
-      else Toast.show('error', 'Export Failed', 'Could not export schematic SVG');
-    }
-  });
-
-  document.getElementById('btn-export-schematic-png').addEventListener('click', () => {
-    if (schematicEngine) {
-      const ok = schematicEngine.exportPNG();
-      if (ok) Toast.show('success', 'PNG Exported', 'RTL schematic saved as high-res PNG');
-      else Toast.show('error', 'Export Failed', 'Could not export schematic PNG');
-    }
-  });
-
-  const signalSearchInput = document.getElementById('signal-search-input');
-  signalSearchInput.addEventListener('input', (e) => {
-    if (waveformEngine) waveformEngine.setFilter(e.target.value);
-  });
-
-  document.getElementById('btn-copy-console').addEventListener('click', () => {
-    const text = document.getElementById('console-output').innerText;
-    navigator.clipboard.writeText(text);
-    Toast.show('success', 'Copied', 'Console logs copied to clipboard', 2000);
-  });
-
-  document.getElementById('btn-clear-console').addEventListener('click', () => {
-    document.getElementById('console-output').innerHTML = '';
-  });
-
-  const modal = document.getElementById('shortcuts-modal');
-  const btnOpenModal = document.getElementById('btn-shortcuts-modal');
-  const btnCloseModal = document.getElementById('btn-close-modal');
-
-  btnOpenModal.addEventListener('click', () => modal.classList.add('active'));
-  btnCloseModal.addEventListener('click', () => modal.classList.remove('active'));
-  modal.addEventListener('click', (e) => {
-    if (e.target === modal) modal.classList.remove('active');
   });
 }
 
-// Switch between Verilog, VHDL, and SEQUEL
-function switchLanguageMode(newLang) {
-  currentLanguage = newLang;
-  const isVHDL = (currentLanguage === 'vhdl');
-  const isSequel = (currentLanguage === 'sequel');
-  let monacoLang = 'systemverilog';
-  if (isVHDL) monacoLang = 'vhdl';
-  else if (isSequel) monacoLang = 'plaintext';
+function cssVar(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+const hex = (c) => c.replace('#', '');
 
-  if (designEditor && designEditor.getModel()) {
-    monaco.editor.setModelLanguage(designEditor.getModel(), monacoLang);
-  }
-  if (testbenchEditor && testbenchEditor.getModel()) {
-    monaco.editor.setModelLanguage(testbenchEditor.getModel(), monacoLang);
-  }
+function defineMonacoThemes() {
+  // Built from the page tokens, so the editors sit on the sheet without a seam.
+  const dark = document.documentElement.dataset.theme === 'dark';
+  const name = monacoThemeName();
+  const sheet = cssVar('--sheet');
+  monaco.editor.defineTheme(name, {
+    base: dark ? 'vs-dark' : 'vs',
+    inherit: true,
+    rules: dark ? [
+      { token: 'keyword', foreground: '8fb8ee' },
+      { token: 'type', foreground: '8fb8ee' },
+      { token: 'number', foreground: 'd9a441' },
+      { token: 'string', foreground: 'a8d4b4' },
+      { token: 'comment', foreground: '7d7f85', fontStyle: 'italic' },
+      { token: 'operator', foreground: 'c9c9cc' }
+    ] : [
+      { token: 'keyword', foreground: '1d5fa8' },
+      { token: 'type', foreground: '1d5fa8' },
+      { token: 'number', foreground: '92400e' },
+      { token: 'string', foreground: '1e7b4f' },
+      { token: 'comment', foreground: '6b6e70', fontStyle: 'italic' },
+      { token: 'operator', foreground: '3a3c3f' }
+    ],
+    colors: {
+      'editor.background': sheet,
+      'editor.foreground': cssVar('--text'),
+      'editorLineNumber.foreground': cssVar('--faint'),
+      'editorLineNumber.activeForeground': cssVar('--text'),
+      'editor.lineHighlightBackground': cssVar('--raised'),
+      'editor.lineHighlightBorder': '#00000000',
+      'editorIndentGuide.background1': cssVar('--rule'),
+      'editorGutter.background': sheet,
+      'editorCursor.foreground': cssVar('--text'),
+      'editor.selectionBackground': dark ? '#2e4a3c' : '#cfe7d9',
+      'editorWidget.background': sheet,
+      'editorWidget.border': cssVar('--border'),
+      'scrollbarSlider.background': dark ? '#ffffff18' : '#13141618'
+    }
+  });
+}
+const monacoThemeName = () => `hdl-${document.documentElement.dataset.theme}`;
 
-  if (isVHDL) {
-    activeDesignFileName = 'design.vhd';
-    activeTestbenchFileName = 'testbench.vhd';
-    document.getElementById('design-badge').innerText = 'Entity & Arch';
-    document.getElementById('testbench-badge').innerText = 'Stimulus';
-    document.getElementById('hdl-std-label').innerText = 'Mode: VHDL-2008 (GHDL)';
-    currentProjectPath = 'workspace/05_vhdl_logic_gates';
-  } else if (isSequel) {
-    activeDesignFileName = 'circuit.in';
-    activeTestbenchFileName = 'solve.in';
-    document.getElementById('design-badge').innerText = 'Circuit Netlist';
-    document.getElementById('testbench-badge').innerText = 'Solve Directives';
-    document.getElementById('hdl-std-label').innerText = 'Mode: SEQUEL (IIT Bombay Mixed-Signal)';
-    currentProjectPath = 'workspace/06_sequel_buck_ssw';
+// ---------------------------------------------------------------------------
+// Theme
+
+function setTheme(mode) {
+  // mode: 'light' | 'dark' | 'system'
+  if (mode === 'system') safeDel(THEME_KEY); else safeSet(THEME_KEY, mode);
+  const sys = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  document.documentElement.dataset.theme = mode === 'system' ? sys : mode;
+  if (window.monaco) { defineMonacoThemes(); monaco.editor.setTheme(monacoThemeName()); }
+  waveform.applyTheme();
+  waveform.render();
+  schematic.applyTheme();
+  syncThemeButton();
+}
+
+function syncThemeButton() {
+  const dark = document.documentElement.dataset.theme === 'dark';
+  $('theme-label').textContent = dark ? 'Light theme' : 'Dark theme';
+  $('btn-theme').querySelector('use').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+}
+
+// ---------------------------------------------------------------------------
+// Catalogue and projects
+
+function renderCatalogue() {
+  const lab = state.catalogue.filter((e) => e.group === 'lab');
+  const starter = state.catalogue.filter((e) => e.group !== 'lab');
+  fillList($('lab-list'), lab);
+  fillList($('starter-list'), starter);
+  $('lab-count').textContent = lab.length || '';
+  $('starter-count').textContent = starter.length || '';
+}
+
+function fillList(ul, entries) {
+  ul.innerHTML = '';
+  if (!entries.length) {
+    const li = document.createElement('li');
+    li.className = 'folder-path';
+    li.textContent = 'None in this build.';
+    ul.appendChild(li);
+    return;
+  }
+  for (const e of entries) {
+    const li = document.createElement('li');
+    const b = document.createElement('button');
+    b.className = 'nav-item';
+    b.dataset.id = e.id;
+    b.title = e.path;
+    b.innerHTML = '<span class="nav-title"></span>';
+    b.querySelector('.nav-title').textContent = e.title;
+    if (e.lang === 'vhdl') {
+      const tag = document.createElement('span');
+      tag.className = 'nav-lang';
+      tag.textContent = 'VHDL';
+      b.appendChild(tag);
+    }
+    b.addEventListener('click', () => { openExample(e, { run: true }); closeExplorerOnPhone(); });
+    li.appendChild(b);
+    ul.appendChild(li);
+  }
+}
+
+function markCurrentInCatalogue() {
+  document.querySelectorAll('.nav-item').forEach((b) => {
+    b.setAttribute('aria-current', state.project && b.dataset.id === state.project.id ? 'true' : 'false');
+  });
+}
+
+function openExample(entry, opts) {
+  openProject({
+    id: entry.id,
+    title: entry.title,
+    sub: entry.path,
+    source: 'example',
+    diskPath: engines.disk ? entry.path : null,
+    files: entry.files
+  }, opts);
+}
+
+/** files: [{ name, content }] */
+function openProject({ id, title, sub, source, diskPath, files }, { run = false, design = null, testbench = null } = {}) {
+  const map = new Map();
+  for (const f of files) map.set(f.name, { original: f.content, content: f.content });
+
+  // Restore unsaved edits from this browser.
+  const draft = readDraft(id);
+  for (const [name, content] of Object.entries(draft)) if (map.has(name)) map.get(name).content = content;
+
+  const names = [...map.keys()];
+  const lang = langOf(names.find((n) => langOf(n)) || '') || 'verilog';
+  const { designs, testbenches } = classify(names, lang);
+  const tb = testbench || testbenches[0] || null;
+  const d = design || (tb && designFor(tb, designs)) || designs[0] || null;
+
+  state.project = { id, title, sub, source, diskPath, lang, files: map, design: d, testbench: tb };
+  state.result = null;
+  safeSet(LAST_PROJECT_KEY, id);
+
+  $('screen-title').textContent = title;
+  $('screen-sub').textContent = sub || '';
+  document.title = `${title} · HDL EDA Studio`;
+  $('folder-path').textContent = diskPath || sub || id;
+  renderFileList();
+  markCurrentInCatalogue();
+  showActiveFiles();
+  resetResults();
+  updateEngineChip().then(() => {
+    if (!d || !tb) {
+      setFinding(!tb ? 'This folder has no testbench. Name one *_tb.v, tb_*.v or testbench.sv.' : 'No design file found for this testbench.', 'error');
+      return;
+    }
+    if (run) runSimulation();
+    else setFinding('Not run yet. Press Run or Ctrl+Enter.', null);
+  });
+}
+
+function renderFileList() {
+  const ul = $('file-list');
+  ul.innerHTML = '';
+  const p = state.project;
+  if (!p) return;
+  const names = [...p.files.keys()].sort((a, b) => Number(isTestbench(a)) - Number(isTestbench(b)) || a.localeCompare(b));
+  for (const name of names) {
+    const li = document.createElement('li');
+    const b = document.createElement('button');
+    b.className = 'file-item' + (name === p.design || name === p.testbench ? ' active' : '');
+    const role = name === p.design ? 'Design' : name === p.testbench ? 'Testbench' : (langOf(name) ? '' : 'Data');
+    b.innerHTML = '<span class="file-name"></span><span class="file-role"></span>';
+    b.querySelector('.file-name').textContent = name;
+    b.querySelector('.file-role').textContent = role;
+    const f = p.files.get(name);
+    if (f.content !== f.original) {
+      const dot = document.createElement('span');
+      dot.className = 'file-dot';
+      dot.title = 'Edited';
+      b.insertBefore(dot, b.querySelector('.file-role'));
+    }
+    if (langOf(name)) b.addEventListener('click', () => selectFile(name));
+    else b.disabled = true;
+    li.appendChild(b);
+    ul.appendChild(li);
+  }
+}
+
+function selectFile(name) {
+  const p = state.project;
+  const { designs, testbenches } = classify([...p.files.keys()], p.lang);
+  if (isTestbench(name)) {
+    p.testbench = name;
+    p.design = designFor(name, designs) || p.design;
   } else {
-    activeDesignFileName = 'design.sv';
-    activeTestbenchFileName = 'testbench.sv';
-    document.getElementById('design-badge').innerText = 'Module';
-    document.getElementById('testbench-badge').innerText = 'Stimulus';
-    document.getElementById('hdl-std-label').innerText = 'Mode: SystemVerilog-2012 (Icarus)';
-    currentProjectPath = 'workspace/01_basic_gates';
+    p.design = name;
+    p.testbench = testbenches.find((t) => designFor(t, designs) === name) || p.testbench;
   }
-
-  document.getElementById('design-filename').innerText = activeDesignFileName;
-  document.getElementById('testbench-filename').innerText = activeTestbenchFileName;
-  document.getElementById('status-message').innerText = `Project: ${formatDisplayPath(currentProjectPath)}`;
-
-  let modeName = isSequel ? 'SEQUEL Mixed-Signal' : (isVHDL ? 'VHDL (GHDL)' : 'SystemVerilog (Icarus)');
-  Toast.show('info', 'Mode Switched', `Active engine: ${modeName}`);
-
-  fetchExamples();
-  loadProjectFromDisk(currentProjectPath);
+  renderFileList();
+  showActiveFiles();
+  closeExplorerOnPhone();
 }
 
-// Fetch Examples from server or static fallback
-async function fetchExamples() {
-  try {
-    if (isTauri()) {
-      examplesData = STATIC_EXAMPLES[currentLanguage] || STATIC_EXAMPLES.verilog;
-    } else {
-      const res = await fetch(`/api/examples?lang=${currentLanguage}`);
-      examplesData = await res.json();
-    }
-    const select = document.getElementById('example-select');
-    select.innerHTML = '<option value="">📂 Load Example...</option>';
-    for (const [key, item] of Object.entries(examplesData)) {
-      const opt = document.createElement('option');
-      opt.value = key;
-      opt.textContent = `${item.title}`;
-      select.appendChild(opt);
-    }
-  } catch (err) {
-    examplesData = STATIC_EXAMPLES[currentLanguage] || STATIC_EXAMPLES.verilog;
-  }
+let settingModels = false;
+function showActiveFiles() {
+  const p = state.project;
+  $('design-filename').textContent = p.design || '–';
+  $('testbench-filename').textContent = p.testbench || '–';
+  if (!window.monaco || !designEditor) return;
+  settingModels = true;
+  designEditor.setModel(modelFor(p.design));
+  testbenchEditor.setModel(modelFor(p.testbench));
+  settingModels = false;
+  updateDirtyMarks();
 }
 
-// SEQUEL Hub Initializer
-function initSequelHub() {
-  const tabCircuits = document.getElementById('hub-tab-circuits-btn');
-  const tabAnimations = document.getElementById('hub-tab-animations-btn');
-  const tabDocs = document.getElementById('hub-tab-docs-btn');
-
-  const viewCircuits = document.getElementById('hub-circuits-view');
-  const viewAnimations = document.getElementById('hub-animations-view');
-  const viewDocs = document.getElementById('hub-docs-view');
-
-  function switchHubTab(tab) {
-    currentHubTab = tab;
-    [tabCircuits, tabAnimations, tabDocs].forEach(b => b.classList.remove('active'));
-    [viewCircuits, viewAnimations, viewDocs].forEach(v => v.classList.remove('active'));
-
-    if (tab === 'circuits') {
-      tabCircuits.classList.add('active');
-      viewCircuits.classList.add('active');
-      document.querySelector('.hub-filter-bar').style.display = 'flex';
-      renderCircuitsGrid();
-    } else if (tab === 'animations') {
-      tabAnimations.classList.add('active');
-      viewAnimations.classList.add('active');
-      document.querySelector('.hub-filter-bar').style.display = 'flex';
-      renderAnimationsList();
-    } else if (tab === 'docs') {
-      tabDocs.classList.add('active');
-      viewDocs.classList.add('active');
-      document.querySelector('.hub-filter-bar').style.display = 'none';
-    }
+const models = new Map();
+function modelFor(name) {
+  const p = state.project;
+  if (!name || !p.files.has(name)) return monaco.editor.createModel('', 'plaintext');
+  const key = `${p.id}/${name}`;
+  let m = models.get(key);
+  const content = p.files.get(name).content;
+  if (!m || m.isDisposed()) {
+    m = monaco.editor.createModel(content, p.lang === 'vhdl' ? 'vhdl' : 'systemverilog', monaco.Uri.parse(`file:///${encodeURIComponent(p.id)}/${encodeURIComponent(name)}`));
+    models.set(key, m);
+  } else if (m.getValue() !== content) {
+    m.setValue(content);
   }
-
-  tabCircuits.addEventListener('click', () => switchHubTab('circuits'));
-  tabAnimations.addEventListener('click', () => switchHubTab('animations'));
-  tabDocs.addEventListener('click', () => switchHubTab('docs'));
-
-  // Search and Category Filter
-  const searchInput = document.getElementById('hub-search-input');
-  const catSelect = document.getElementById('hub-category-select');
-
-  searchInput.addEventListener('input', () => {
-    if (currentHubTab === 'circuits') renderCircuitsGrid();
-    else if (currentHubTab === 'animations') renderAnimationsList();
-  });
-
-  catSelect.addEventListener('change', () => {
-    if (currentHubTab === 'circuits') renderCircuitsGrid();
-    else if (currentHubTab === 'animations') renderAnimationsList();
-  });
-
-  // Preload hub data in background on initialization
-  loadSequelHubData();
+  return m;
 }
 
-// Load Circuits & Animations Metadata
-async function loadSequelHubData() {
-  try {
-    let circuitsData = [];
-    let animData = [];
-
-    // Try fetching from static public files first (fastest and 100% reliable on Vercel CDN & GitHub Pages)
-    try {
-      const res = await fetch('/sequel_hub/circuits_index.json');
-      if (res.ok) circuitsData = await res.json();
-    } catch (e) {}
-
-    if (!circuitsData || circuitsData.length === 0) {
-      try {
-        const res = await fetch('/api/sequel/circuits');
-        if (res.ok) circuitsData = await res.json();
-      } catch (e) {}
-    }
-
-    try {
-      const res = await fetch('/sequel_hub/animations_index.json');
-      if (res.ok) animData = await res.json();
-    } catch (e) {}
-
-    if (!animData || animData.length === 0) {
-      try {
-        const res = await fetch('/api/sequel/animations');
-        if (res.ok) animData = await res.json();
-      } catch (e) {}
-    }
-
-    sequelCircuits = Array.isArray(circuitsData) ? circuitsData : [];
-    sequelAnimations = Array.isArray(animData) ? animData : [];
-
-    // Populate category dropdown
-    const catSelect = document.getElementById('hub-category-select');
-    if (catSelect && sequelCircuits.length > 0) {
-      const categories = Array.from(new Set(sequelCircuits.map(c => c.category).filter(Boolean))).sort();
-      catSelect.innerHTML = '<option value="">All Categories (' + sequelCircuits.length + ' circuits)</option>';
-      categories.forEach(cat => {
-        const opt = document.createElement('option');
-        opt.value = cat;
-        opt.textContent = `${cat}`;
-        catSelect.appendChild(opt);
-      });
-    }
-
-    renderCircuitsGrid();
-    renderAnimationsList();
-  } catch (e) {
-    console.error('Failed to load SEQUEL Hub data:', e);
-  }
+let draftTimer = null;
+function onEdit(editor) {
+  if (settingModels || !state.project) return;
+  const name = editor === designEditor ? state.project.design : state.project.testbench;
+  const f = state.project.files.get(name);
+  if (!f) return;
+  f.content = editor.getValue();
+  updateDirtyMarks();
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => { writeDraft(); renderFileList(); }, 400);
 }
 
-// Render Circuit Cards
-function renderCircuitsGrid() {
-  const grid = document.getElementById('hub-circuits-grid');
-  const query = (document.getElementById('hub-search-input').value || '').toLowerCase();
-  const catFilter = document.getElementById('hub-category-select').value;
+function updateDirtyMarks() {
+  const p = state.project;
+  const dirty = (n) => n && p.files.get(n) && p.files.get(n).content !== p.files.get(n).original;
+  $('design-dirty').hidden = !dirty(p.design);
+  $('testbench-dirty').hidden = !dirty(p.testbench);
+}
 
-  const filtered = sequelCircuits.filter(c => {
-    const matchQuery = !query || c.title.toLowerCase().includes(query) || c.id.toLowerCase().includes(query) || c.category.toLowerCase().includes(query);
-    const matchCat = !catFilter || c.category === catFilter;
-    return matchQuery && matchCat;
-  });
+function readDraft(id) {
+  try { return JSON.parse(safeGet(DRAFT_PREFIX + id) || '{}'); } catch (_) { return {}; }
+}
+function writeDraft() {
+  const p = state.project;
+  const changed = {};
+  for (const [name, f] of p.files) if (f.content !== f.original) changed[name] = f.content;
+  if (Object.keys(changed).length) safeSet(DRAFT_PREFIX + p.id, JSON.stringify(changed));
+  else safeDel(DRAFT_PREFIX + p.id);
+}
 
-  if (filtered.length === 0) {
-    grid.innerHTML = '<div class="hub-loading">No matching SEQUEL circuits found.</div>';
+function revertProject() {
+  const p = state.project;
+  if (!p) return;
+  const edited = [...p.files.values()].some((f) => f.content !== f.original);
+  if (!edited) { setFinding('Nothing to revert: the files are as they were opened.', null); return; }
+  if (!confirm(`Discard your edits to ${p.title} and go back to the original files?`)) return;
+  for (const f of p.files.values()) f.content = f.original;
+  safeDel(DRAFT_PREFIX + p.id);
+  for (const [key, m] of models) if (key.startsWith(`${p.id}/`)) m.dispose();
+  renderFileList();
+  showActiveFiles();
+  setFinding('Reverted to the original files.', null);
+}
+
+// ---------------------------------------------------------------------------
+// Engines
+
+async function updateEngineChip() {
+  const p = state.project;
+  const chip = $('engine-chip');
+  const label = $('engine-label');
+  if (!p) return null;
+  const engine = await engines.pick(p.lang);
+  const langName = p.lang === 'vhdl' ? 'VHDL' : 'Verilog';
+  chip.classList.toggle('ok', Boolean(engine));
+  chip.classList.toggle('none', !engine);
+  if (!engine) {
+    label.textContent = `${langName} · no engine`;
+    chip.title = p.lang === 'vhdl'
+      ? 'VHDL needs GHDL. Connect a simulation server in Settings, run the project locally with npm start, or use the desktop app.'
+      : 'No engine can run Verilog here.';
+  } else {
+    const where = engine.id === 'browser' ? 'in browser' : engine.id === 'desktop' ? 'desktop' : (engine.local ? 'local server' : 'server');
+    label.textContent = `${langName} · ${where}`;
+    chip.title = engine.id === 'browser'
+      ? `${engine.tool}. Runs on this computer; your code is not uploaded.`
+      : `${engine.tool}${engine.id === 'server' && !engine.local ? `. Your files are sent to ${engine.baseUrl}.` : ''}`;
+  }
+  $('m-gtkwave').disabled = !(engines.disk && p.diskPath);
+  return engine;
+}
+
+function onDownloadProgress(loaded, total) {
+  if (!state.running) return;
+  const mb = (n) => (n / 1048576).toFixed(1);
+  const pct = total && loaded <= total ? loaded / total : null;
+  setFinding(
+    `Downloading Icarus Verilog for the browser, once: <b>${mb(loaded)}${pct !== null ? ` of ${mb(total)}` : ''} MB</b>` +
+    (pct !== null ? `<span class="progress" aria-hidden="true"><span style="transform:scaleX(${pct.toFixed(3)})"></span></span>` : ''),
+    'busy', true);
+}
+
+// ---------------------------------------------------------------------------
+// Run
+
+async function runSimulation() {
+  const p = state.project;
+  if (!p || state.running) return;
+  if (!p.design || !p.testbench) { setFinding('Pick a design and a testbench in the explorer first.', 'error'); return; }
+
+  const engine = await updateEngineChip();
+  if (!engine) {
+    setFinding(
+      p.lang === 'vhdl'
+        ? 'VHDL needs GHDL, which does not run in the browser. Connect a simulation server, run this project locally with npm start, or use the desktop app.'
+        : 'No engine can run Verilog here.',
+      'error');
+    setFindingActions([{ label: 'Settings', onClick: openSettings }]);
     return;
   }
 
-  grid.innerHTML = '';
-  // Limit to first 60 for instant rendering, load more on demand
-  filtered.slice(0, 60).forEach(c => {
-    const card = document.createElement('div');
-    card.className = 'hub-circuit-card';
-    card.innerHTML = `
-      <div class="circuit-card-top">
-        <div style="display:flex; align-items:center; gap:8px;">
-          <span style="font-size:18px;">⚡</span>
-          <div class="circuit-card-title">${c.title}</div>
-        </div>
-        <span class="circuit-card-category">${c.category}</span>
-      </div>
-      <div class="circuit-card-snippet" style="font-family:'JetBrains Mono',monospace; font-size:11px; background:rgba(0,0,0,0.3); padding:6px 8px; border-radius:4px; margin:8px 0; color:var(--text-muted); max-height:48px; overflow:hidden; text-overflow:ellipsis; white-space:pre-wrap;">${c.content_preview ? c.content_preview.slice(0, 110).replace(/</g, '&lt;') + '...' : 'Power electronics topology netlist'}</div>
-      <div class="circuit-card-actions">
-        <button class="btn btn-primary btn-sm btn-load-circuit" data-id="${c.id}" data-file="${c.filename}">
-          ⚡ Load in Workstation
-        </button>
-        ${c.has_doc ? `<a href="/${c.doc_url}" target="_blank" class="btn btn-secondary btn-sm">📄 Theory PDF</a>` : ''}
-      </div>
-    `;
+  state.running = true;
+  $('btn-run').disabled = true;
+  $('run-label').textContent = 'Running';
+  setFinding('Starting…', 'busy');
 
-    card.querySelector('.btn-load-circuit').addEventListener('click', () => {
-      loadCircuitIntoEditor(c);
-    });
+  const files = [...p.files.entries()].map(([name, f]) => ({
+    name,
+    content: name === p.testbench ? ensureDump(f.content, p.lang) : f.content
+  }));
+  const stageText = { preprocess: 'Preprocessing', compile: 'Compiling', simulate: 'Simulating' };
 
-    grid.appendChild(card);
-  });
-}
-
-// Load a SEQUEL Circuit into the Monaco Editor
-function loadCircuitIntoEditor(circuit) {
-  // Switch to SEQUEL mode
-  document.getElementById('btn-mode-sequel').click();
-  closeSequelHub();
-
-  const cctPreview = circuit.content_preview || '';
-  if (designEditor) {
-    designEditor.setValue(cctPreview.includes('begin_circuit') ? cctPreview : `title: ${circuit.title} (SEQUEL)\n\nbegin_circuit\n   # Circuit loaded from SEQUEL catalog: ${circuit.filename}\n   refnode=gnd\nend_circuit\n`);
-  }
-  if (testbenchEditor) {
-    testbenchEditor.setValue(`begin_solve\n   solve_type=trns\n   initial_sol initialize\n   begin_output\n      filename=out.dat\n   end_output\n   method: trapezoidal=yes\n+    t_start=0 t_end=10m delt_const=10u\nend_solve\nend_cf\n`);
-  }
-
-  Toast.show('success', 'Circuit Loaded', `Loaded ${circuit.title} into workstation`);
-  logConsole(`Loaded circuit from SEQUEL catalog: ${circuit.filename}`);
-}
-
-// Render Animations List & Player
-function renderAnimationsList() {
-  const list = document.getElementById('hub-animations-list');
-  const query = (document.getElementById('hub-search-input').value || '').toLowerCase();
-  const catFilter = document.getElementById('hub-category-select').value;
-
-  const filtered = sequelAnimations.filter(a => {
-    const matchQuery = !query || a.title.toLowerCase().includes(query) || a.id.toLowerCase().includes(query) || a.category.toLowerCase().includes(query);
-    const matchCat = !catFilter || a.category === catFilter;
-    return matchQuery && matchCat;
-  });
-
-  list.innerHTML = '';
-  filtered.forEach((anim, idx) => {
-    const item = document.createElement('div');
-    item.className = 'anim-list-item' + (idx === 0 ? ' active' : '');
-    item.innerHTML = `
-      <div class="anim-item-title">${anim.title}</div>
-      <div class="anim-item-cat">${anim.category}</div>
-    `;
-
-    item.addEventListener('click', () => {
-      document.querySelectorAll('.anim-list-item').forEach(i => i.classList.remove('active'));
-      item.classList.add('active');
-      playAnimation(anim);
-    });
-
-    list.appendChild(item);
-  });
-
-  if (filtered.length > 0) {
-    playAnimation(filtered[0]);
-  }
-}
-
-// Play Animation in Embedded IFrame
-function playAnimation(anim) {
-  const iframe = document.getElementById('animation-iframe');
-  const titleEl = document.getElementById('active-anim-title');
-  const linkEl = document.getElementById('active-anim-link');
-
-  titleEl.innerText = `🎬 ${anim.title} (${anim.category})`;
-  linkEl.href = `/${anim.url}`;
-  linkEl.style.display = 'inline-block';
-  iframe.src = `/${anim.url}`;
-}
-
-// Load Project from local disk
-async function loadProjectFromDisk(dirPath = currentProjectPath, designFile = null, testbenchFile = null) {
+  let result;
   try {
-    logConsole(`Loading ${currentLanguage.toUpperCase()} project from: ${formatDisplayPath(dirPath)}...`);
-    const data = await Backend.loadProject(dirPath, currentLanguage, designFile, testbenchFile);
-    if (data.success) {
-      if (designEditor && data.design) designEditor.setValue(data.design);
-      if (testbenchEditor && data.testbench) testbenchEditor.setValue(data.testbench);
-      
-      const rawDir = data.dir_path || data.dirPath || dirPath;
-      currentProjectPath = formatDisplayPath(rawDir);
-      currentProjectFiles = data.files || [];
-      activeDesignFileName = data.active_design_file || data.activeDesignFile || (currentLanguage === 'vhdl' ? 'design.vhd' : (currentLanguage === 'sequel' ? 'circuit.in' : 'design.sv'));
-      activeTestbenchFileName = data.active_testbench_file || data.activeTestbenchFile || (currentLanguage === 'vhdl' ? 'testbench.vhd' : (currentLanguage === 'sequel' ? 'solve.in' : 'testbench.sv'));
-
-      if (data.lang && data.lang !== currentLanguage) {
-        if (data.lang === 'vhdl') document.getElementById('btn-mode-vhdl').click();
-        else if (data.lang === 'sequel') document.getElementById('btn-mode-sequel').click();
-        else document.getElementById('btn-mode-verilog').click();
-      }
-
-      document.getElementById('status-message').innerText = `Project: ${formatDisplayPath(currentProjectPath)}`;
-      updateFileSelectors(currentProjectFiles, activeDesignFileName, activeTestbenchFileName);
-
-      if (schematicEngine && data.design) {
-        schematicEngine.render(data.design, currentLanguage);
-      }
-
-      logConsole(`Loaded source files (${activeDesignFileName}, ${activeTestbenchFileName} in ${formatDisplayPath(currentProjectPath)}).`);
-      Toast.show('success', 'Project Loaded', `Loaded files from ${formatDisplayPath(currentProjectPath)}`);
-      
-      setTimeout(runSimulation, 400);
-    } else {
-      logConsole(`Error loading project: ${data.error}`, 'stderr');
-      Toast.show('error', 'Load Failed', data.error);
-    }
+    result = await engine.simulate({
+      lang: p.lang,
+      files,
+      design: p.design,
+      testbench: p.testbench,
+      targetDir: p.diskPath,
+      onStage: (s) => setFinding(`${stageText[s] || s}…`, 'busy')
+    });
   } catch (err) {
-    logConsole(`Error loading project: ${err.message || err}`, 'stderr');
-    Toast.show('error', 'Load Failed', err.message || err);
+    result = { success: false, stage: 'engine', stdout: '', stderr: String(err && err.message || err), diagnostics: [], hasVcd: false, engine: engine.id };
   }
+
+  state.running = false;
+  $('btn-run').disabled = false;
+  $('run-label').textContent = 'Run';
+  state.result = { ...result, engineLabel: engine.label, ranAt: new Date() };
+  showResult(state.result);
 }
 
-// Update Editor Header Dropdowns when multiple files exist
-function updateFileSelectors(files, activeDes, activeTb) {
-  const designSelect = document.getElementById('design-file-select');
-  const tbSelect = document.getElementById('tb-file-select');
-  const designFilename = document.getElementById('design-filename');
-  const tbFilename = document.getElementById('testbench-filename');
+function resetResults() {
+  waveform.clear();
+  $('wave-empty').hidden = false;
+  $('wave-empty-text').textContent = 'Run the simulation (Ctrl+Enter) to see the waveform.';
+  $('log-lines').innerHTML = '';
+  $('log-hint').textContent = '';
+  $('diag-list').innerHTML = '';
+  $('console-count').hidden = true;
+  state.logTimes = [];
+  setMarkers([]);
+  const p = state.project;
+  if (p && p.design) schematic.render(p.files.get(p.design).content, p.lang);
+}
 
-  const desFiles = files.filter(f => !f.isTestbench);
-  const tbFiles = files.filter(f => f.isTestbench);
+function showResult(r) {
+  const p = state.project;
+  const diags = [...(r.diagnostics || [])].sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
+  const errors = diags.filter((d) => d.severity === 'error');
+  const warnings = diags.filter((d) => d.severity === 'warning');
 
-  if (desFiles.length > 1) {
-    designSelect.innerHTML = '';
-    desFiles.forEach(f => {
-      const opt = document.createElement('option');
-      opt.value = f.name;
-      opt.textContent = f.name;
-      if (f.name === activeDes) opt.selected = true;
-      designSelect.appendChild(opt);
-    });
-    designSelect.style.display = 'inline-block';
-    designFilename.style.display = 'none';
+  // Console: what ran and everything it said
+  const con = $('console-output');
+  con.innerHTML = '';
+  logLine(`${r.ranAt.toLocaleTimeString()}  ${p.title}: ${p.design} + ${p.testbench} on ${r.engineLabel}`, 'meta');
+  if (r.stderr) for (const l of r.stderr.split('\n')) if (l.trim()) logLine(l, /warning/i.test(l) ? 'warn' : (r.success ? 'meta' : 'err'));
+  if (r.stdout) for (const l of r.stdout.split('\n')) logLine(l);
+  logLine(r.success ? `Finished in ${r.executionTimeMs} ms.` : `Stopped at ${r.stage}.`, r.success ? 'ok' : 'err');
+
+  renderDiagnostics(diags);
+  setMarkers(diags);
+  $('console-count').textContent = String(errors.length + warnings.length);
+  $('console-count').hidden = !(errors.length + warnings.length);
+
+  if (p.design) schematic.render(p.files.get(p.design).content, p.lang);
+
+  if (r.hasVcd && r.vcdContent) {
+    waveform.parseVCD(r.vcdContent);
+    $('wave-empty').hidden = waveform.signals.length > 0;
+    $('wave-empty-text').textContent = 'The VCD has no signals. Check the $dumpvars call in the testbench.';
   } else {
-    designSelect.style.display = 'none';
-    designFilename.style.display = 'inline-block';
-    designFilename.innerText = activeDes || (currentLanguage === 'vhdl' ? 'design.vhd' : (currentLanguage === 'sequel' ? 'circuit.in' : 'design.sv'));
+    waveform.clear();
+    $('wave-empty').hidden = false;
+    $('wave-empty-text').textContent = r.success
+      ? 'The run wrote no waveform. Add $dumpfile("dump.vcd"); $dumpvars(0, <testbench>); to the testbench.'
+      : 'No waveform: the run stopped before simulating. See the error above.';
   }
+  renderOutputLog(r.stdout || '');
 
-  if (tbFiles.length > 1) {
-    tbSelect.innerHTML = '';
-    tbFiles.forEach(f => {
-      const opt = document.createElement('option');
-      opt.value = f.name;
-      opt.textContent = f.name;
-      if (f.name === activeTb) opt.selected = true;
-      tbSelect.appendChild(opt);
-    });
-    tbSelect.style.display = 'inline-block';
-    tbFilename.style.display = 'none';
-  } else {
-    tbSelect.style.display = 'none';
-    tbFilename.style.display = 'inline-block';
-    tbFilename.innerText = activeTb || (currentLanguage === 'vhdl' ? 'testbench.vhd' : (currentLanguage === 'sequel' ? 'solve.in' : 'testbench.sv'));
-  }
-}
-
-// Save Project to local disk
-async function saveProjectToDisk() {
-  try {
-    const design = designEditor ? designEditor.getValue() : '';
-    const testbench = testbenchEditor ? testbenchEditor.getValue() : '';
-    const data = await Backend.saveProject(
-      currentProjectPath,
-      design,
-      testbench,
-      currentLanguage,
-      activeDesignFileName,
-      activeTestbenchFileName
-    );
-    if (data.success) {
-      logConsole(`✅ ${data.message}`, 'success');
-      Toast.show('success', 'Saved Successfully', `Saved files to ${formatDisplayPath(currentProjectPath)}`);
+  if (!r.success) {
+    const first = errors[0];
+    if (first) {
+      setFinding(`<b>${errors.length} error${errors.length === 1 ? '' : 's'}</b> · ${escapeHtml(first.file)} line ${first.line}: ${escapeHtml(first.message)}`, 'error', true);
+      setFindingActions([{ label: `Go to line ${first.line}`, onClick: () => goTo(first) }]);
     } else {
-      logConsole(`❌ Error saving: ${data.error}`, 'stderr');
-      Toast.show('error', 'Save Failed', data.error);
+      const msg = (r.stderr || '').split('\n').find((l) => l.trim()) || `Stopped at ${r.stage}.`;
+      setFinding(`<b>${r.stage === 'timeout' ? 'Timed out' : 'Failed'}</b> · ${escapeHtml(msg)}`, 'error', true);
+      setFindingActions([{ label: 'Open console', onClick: () => activateTab('console') }]);
     }
-  } catch (err) {
-    logConsole(`❌ Error saving: ${err.message || err}`, 'stderr');
-    Toast.show('error', 'Save Failed', err.message || err);
+    activateTab('console');
+    if (document.querySelector('.app').dataset.view !== 'design') setView('results');
+    return;
+  }
+
+  const sigs = waveform.signals.length;
+  const span = waveform.signals.length ? `${waveform.formatTime(waveform.maxTime)} ${waveform.timeScale} simulated` : 'no waveform';
+  setFinding(
+    `Ran in <b>${r.executionTimeMs} ms</b> on ${escapeHtml(r.engineLabel.toLowerCase())} · ${sigs} signal${sigs === 1 ? '' : 's'} · ${span}` +
+    (warnings.length ? ` · <b>${warnings.length} warning${warnings.length === 1 ? '' : 's'}</b>` : ''),
+    'ok', true);
+  setFindingActions(warnings.length ? [{ label: 'Show warnings', onClick: () => activateTab('console') }] : []);
+  activateTab('waveform');
+}
+
+function logLine(text, kind = '') {
+  const div = document.createElement('div');
+  div.className = `ln ${kind}`;
+  div.textContent = text;
+  $('console-output').appendChild(div);
+}
+
+function renderDiagnostics(diags) {
+  const ul = $('diag-list');
+  ul.innerHTML = '';
+  for (const d of diags) {
+    const li = document.createElement('li');
+    const b = document.createElement('button');
+    b.className = 'diag';
+    b.innerHTML = '<span class="diag-sev"></span><span class="diag-loc"></span><span class="diag-msg"></span>';
+    b.querySelector('.diag-sev').textContent = d.severity === 'warning' ? 'Warning' : 'Error';
+    b.querySelector('.diag-sev').classList.toggle('warning', d.severity === 'warning');
+    b.querySelector('.diag-loc').textContent = `${d.file}:${d.line}`;
+    b.querySelector('.diag-msg').textContent = d.message;
+    b.addEventListener('click', () => goTo(d));
+    li.appendChild(b);
+    ul.appendChild(li);
   }
 }
 
-// Run Simulation
-async function runSimulation() {
-  const runBtn = document.getElementById('btn-run');
-  const simTimeBadge = document.getElementById('sim-time-badge');
-  runBtn.innerHTML = `<span>⏳</span> Simulating...`;
-  runBtn.disabled = true;
-
-  const design = designEditor ? designEditor.getValue() : '';
-  const testbench = testbenchEditor ? testbenchEditor.getValue() : '';
-
-  if (schematicEngine && design) {
-    schematicEngine.render(design, currentLanguage);
+function setMarkers(diags) {
+  if (!window.monaco || !state.project) return;
+  for (const [ed, name] of [[designEditor, state.project.design], [testbenchEditor, state.project.testbench]]) {
+    const model = ed && ed.getModel();
+    if (!model) continue;
+    monaco.editor.setModelMarkers(model, 'hdl', diags.filter((d) => d.file === name).map((d) => ({
+      startLineNumber: d.line, endLineNumber: d.line,
+      startColumn: d.column || 1, endColumn: model.getLineMaxColumn(Math.min(d.line, model.getLineCount())),
+      message: d.message,
+      severity: d.severity === 'warning' ? monaco.MarkerSeverity.Warning : monaco.MarkerSeverity.Error
+    })));
   }
+}
 
-  logConsole(`\n[${new Date().toLocaleTimeString()}] Starting ${currentLanguage.toUpperCase()} simulation...`, 'info');
+function goTo(d) {
+  const p = state.project;
+  if (d.file !== p.design && d.file !== p.testbench && p.files.has(d.file)) selectFile(d.file);
+  const ed = d.file === p.testbench ? testbenchEditor : designEditor;
+  setView(ed === testbenchEditor ? 'testbench' : 'design');
+  if (!ed) return;
+  ed.revealLineInCenter(d.line);
+  ed.setPosition({ lineNumber: d.line, column: d.column || 1 });
+  ed.focus();
+}
 
-  try {
-    const data = await Backend.runSimulation({
-      design,
-      testbench,
-      targetDir: currentProjectPath,
-      lang: currentLanguage,
-      designFileName: activeDesignFileName,
-      testbenchFileName: activeTestbenchFileName
-    });
+// ---------------------------------------------------------------------------
+// Output log with simulation times (the console <-> waveform link)
 
-    const execTime = data.execution_time_ms || data.executionTimeMs || 0;
-    simTimeBadge.innerText = `Sim: ${execTime} ms`;
+const UNIT_SEC = { s: 1, ms: 1e-3, us: 1e-6, ns: 1e-9, ps: 1e-12, fs: 1e-15 };
 
-    if (!data.success) {
-      logConsole(`❌ SIMULATION ERROR (${data.stage}):`, 'stderr');
-      logConsole(data.stderr || data.error || data.stdout, 'stderr');
-      Toast.show('error', 'Simulation Error', `Failed at ${data.stage}. Check console.`);
-      document.getElementById('tab-console-btn').click();
+// The unit of the times the testbench prints, in seconds.
+//   %t  prints in $timeformat units; without $timeformat, in the smallest time precision
+//       of the whole design (the second number of `timescale).
+//   $time with %d prints in the testbench's own time unit (the first number).
+function printedTimeUnit() {
+  const p = state.project;
+  const tb = p.files.get(p.testbench).content;
+  const fmt = tb.match(/\$timeformat\s*\(\s*(-?\d+)/);
+  if (fmt) return Math.pow(10, Number(fmt[1]));
+  let unit = null;
+  let precision = null;
+  for (const [name, f] of p.files) {
+    for (const m of f.content.matchAll(/`timescale\s+(\d+)\s*(s|ms|us|ns|ps|fs)\s*\/\s*(\d+)\s*(s|ms|us|ns|ps|fs)/g)) {
+      const u = Number(m[1]) * UNIT_SEC[m[2]];
+      const pr = Number(m[3]) * UNIT_SEC[m[4]];
+      if (name === p.testbench && unit === null) unit = u;
+      precision = precision === null ? pr : Math.min(precision, pr);
+    }
+  }
+  if (/%\d*t/.test(tb)) return precision ?? 1;
+  return unit ?? 1; // Icarus default timescale is 1s/1s
+}
+
+function renderOutputLog(stdout) {
+  const ol = $('log-lines');
+  ol.innerHTML = '';
+  state.logTimes = [];
+  const lines = stdout.split('\n').filter((l) => l.trim() && !/^VCD info:/.test(l) && !/\$finish called/.test(l));
+  if (!lines.length) {
+    const li = document.createElement('li');
+    li.className = 'empty';
+    li.textContent = 'The testbench printed nothing. Use $display or $monitor to log values with their time.';
+    ol.appendChild(li);
+    $('log-hint').textContent = '';
+    return;
+  }
+  const factor = waveform.signals.length ? printedTimeUnit() / UNIT_SEC[waveform.timeScale] : null;
+  let timeColumn = false;
+  for (const line of lines) {
+    const li = document.createElement('li');
+    li.textContent = line;
+    li.title = line;
+    if (/^\s*time\b/i.test(line)) timeColumn = true;
+    let t = null;
+    const named = line.match(/\btime\s*[=:]\s*(\d+(?:\.\d+)?)/i);
+    if (named) t = Number(named[1]);
+    else if (timeColumn) { const lead = line.match(/^\s*(\d+(?:\.\d+)?)\s*(\||\s)/); if (lead) t = Number(lead[1]); }
+    if (t !== null && factor !== null) {
+      const tDisp = t * factor;
+      li.classList.add('timed');
+      li.title = `Move the cursor to ${waveform.formatTime(tDisp)} ${waveform.timeScale}`;
+      li.addEventListener('click', () => {
+        waveform.setCursor(tDisp, { scroll: true });
+        highlightLogAtCursor(tDisp);
+      });
+      state.logTimes.push({ el: li, t: tDisp });
+    }
+    ol.appendChild(li);
+  }
+  $('log-hint').textContent = state.logTimes.length ? 'click a time to move the cursor' : '';
+}
+
+function highlightLogAtCursor(t) {
+  let best = null;
+  for (const e of state.logTimes) if (e.t <= t + 1e-9) best = e;
+  for (const e of state.logTimes) e.el.classList.toggle('at-cursor', e === best);
+  if (best) best.el.scrollIntoView({ block: 'nearest' });
+}
+
+// ---------------------------------------------------------------------------
+// Save, open, download
+
+async function saveProject() {
+  const p = state.project;
+  if (!p) return;
+  writeDraft();
+  const disk = engines.disk;
+  const changed = [...p.files.entries()].filter(([, f]) => f.content !== f.original);
+  if (disk && p.diskPath) {
+    if (!changed.length) { setFinding('Nothing to save: no file has changed.', null); return; }
+    let res;
+    if (disk.id === 'desktop') {
+      res = await disk.invoke('save_project', {
+        dirPath: p.diskPath, lang: p.lang,
+        design: p.files.get(p.design).content, testbench: p.files.get(p.testbench).content,
+        designFileName: p.design, testbenchFileName: p.testbench
+      }).catch((e) => ({ success: false, error: String(e) }));
     } else {
-      logConsole(`✅ ${currentLanguage.toUpperCase()} SIMULATION SUCCESS (${execTime}ms)`, 'success');
-      Toast.show('success', 'Simulation Successful', `Completed in ${execTime} ms`);
-
-      if (data.stdout) {
-        logConsole(`--- Simulator Output ---\n${data.stdout}`, 'stdout');
-      }
-
-      const vcd = data.vcd_content || data.vcdContent;
-      const hasVcd = data.has_vcd || data.hasVcd;
-
-      if (hasVcd && vcd) {
-        logConsole(`📊 Waveform generated (${vcd.length} bytes). Rendering timing diagram...`, 'info');
-        document.getElementById('tab-waveform-btn').click();
-        waveformEngine.parseVCD(vcd);
-        waveformEngine.zoomFit();
-      } else {
-        logConsole(`⚠️ Note: No .vcd waveform detected. Check circuit output variables.`, 'warning');
-      }
+      res = await disk.saveFolder(p.diskPath, changed.map(([name, f]) => ({ name, content: f.content })));
     }
-  } catch (err) {
-    logConsole(`❌ Backend error: ${err.message || err}`, 'stderr');
-    Toast.show('error', 'Simulator Error', err.message || err);
-  } finally {
-    runBtn.innerHTML = `<span>▶</span> Run Simulation <span class="kbd-shortcut">Ctrl+↵</span>`;
-    runBtn.disabled = false;
-  }
-}
-
-// Launch GTKWave
-async function launchGTKWave() {
-  try {
-    logConsole('Launching external GTKWave...', 'info');
-    const data = await Backend.launchGTKWave(currentProjectPath);
-    if (data.success) {
-      logConsole(`🌊 ${data.message}`, 'success');
-      Toast.show('success', 'GTKWave', data.message);
+    if (res && res.success) {
+      for (const [, f] of changed) f.original = f.content;
+      safeDel(DRAFT_PREFIX + p.id);
+      renderFileList();
+      updateDirtyMarks();
+      setFinding(`Saved ${changed.map(([n]) => n).join(', ')} to ${escapeHtml(p.diskPath)}.`, 'ok', true);
     } else {
-      logConsole(`⚠️ ${data.error}`, 'warning');
-      Toast.show('warning', 'GTKWave', data.error);
+      setFinding(`Could not save: ${escapeHtml((res && res.error) || 'unknown error')}`, 'error', true);
     }
-  } catch (err) {
-    logConsole(`❌ Failed to launch GTKWave: ${err.message || err}`, 'stderr');
-    Toast.show('error', 'GTKWave Error', err.message || err);
+    return;
+  }
+  setFinding('Saved in this browser. Your edits stay here when you reload; use Download source files to keep a copy.', 'ok');
+  setFindingActions([{ label: 'Download source files', onClick: downloadSources }]);
+}
+
+function download(name, text, type = 'text/plain') {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function downloadSources() {
+  const p = state.project;
+  if (!p) return;
+  for (const [name, f] of p.files) download(name, f.content);
+}
+
+async function openDiskFolder(path) {
+  const disk = engines.disk;
+  if (!disk || !path) return;
+  setFinding(`Opening ${escapeHtml(path)}…`, 'busy', true);
+  const res = await disk.loadFolder(path).catch((e) => ({ success: false, error: String(e) }));
+  if (!res || !res.success) { setFinding(`Could not open the folder: ${escapeHtml((res && res.error) || 'unknown error')}`, 'error', true); return; }
+  let files = res.files || [];
+  // The desktop app returns the active pair only.
+  if (files.length && files[0].content === undefined) {
+    files = [{ name: res.active_design_file || res.activeDesignFile, content: res.design }, { name: res.active_testbench_file || res.activeTestbenchFile, content: res.testbench }].filter((f) => f.name);
+  }
+  const dir = res.dirPath || res.dir_path || path;
+  const name = dir.split(/[\\/]/).filter(Boolean).pop() || dir;
+  openProject({ id: `disk:${dir}`, title: name, sub: dir, source: 'disk', diskPath: dir, files }, { run: true });
+}
+
+async function openBrowserFiles(fileList) {
+  const picked = [...fileList].filter((f) => /\.(v|sv|vh|svh|vhd|vhdl|mem|hex|txt)$/i.test(f.name) && f.size < 256 * 1024);
+  if (!picked.length) { setFinding('No .v, .sv or .vhd files in what you picked.', 'error'); return; }
+  const files = await Promise.all(picked.map(async (f) => ({ name: f.name, content: await f.text() })));
+  const folder = (picked[0].webkitRelativePath || '').split('/')[0] || 'Picked files';
+  openProject({ id: `browser:${folder}:${files.map((f) => f.name).sort().join(',')}`, title: folder, sub: `${files.length} file${files.length === 1 ? '' : 's'} from this computer`, source: 'browser', diskPath: null, files }, { run: true });
+}
+
+// ---------------------------------------------------------------------------
+// Finding line
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function setFinding(text, kind, html = false) {
+  const el = $('finding');
+  el.classList.remove('is-ok', 'is-error', 'is-busy');
+  if (kind) el.classList.add(`is-${kind}`);
+  const t = $('finding-text');
+  if (html) t.innerHTML = text; else t.textContent = text;
+  setFindingActions([]);
+}
+
+function setFindingActions(actions) {
+  const box = $('finding-actions');
+  box.innerHTML = '';
+  for (const a of actions) {
+    const b = document.createElement('button');
+    b.className = 'text-btn';
+    b.textContent = a.label;
+    b.addEventListener('click', a.onClick);
+    box.appendChild(b);
   }
 }
 
-// Append formatted logs to console
-function logConsole(msg, type = 'stdout') {
-  const consoleEl = document.getElementById('console-output');
-  const line = document.createElement('div');
-  line.className = `log-line ${type}`;
-  line.innerText = msg;
-  consoleEl.appendChild(line);
-  consoleEl.scrollTop = consoleEl.scrollHeight;
+// ---------------------------------------------------------------------------
+// Shell wiring
+
+function bindShell() {
+  $('btn-run').addEventListener('click', runSimulation);
+  $('btn-save').addEventListener('click', saveProject);
+  $('btn-toggle-explorer').addEventListener('click', toggleExplorer);
+  $('btn-close-explorer').addEventListener('click', toggleExplorer);
+  $('explorer-scrim').addEventListener('click', toggleExplorer);
+  $('btn-theme').addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'));
+  $('btn-settings').addEventListener('click', openSettings);
+  $('btn-shortcuts').addEventListener('click', () => $('shortcuts-dialog').showModal());
+  $('engine-chip').addEventListener('click', openSettings);
+  $('btn-open-folder').addEventListener('click', openFolderDialog);
+
+  $('btn-copy-design').addEventListener('click', () => copyText(designEditor && designEditor.getValue(), 'Design source copied.'));
+  $('btn-copy-tb').addEventListener('click', () => copyText(testbenchEditor && testbenchEditor.getValue(), 'Testbench source copied.'));
+
+  // More menu
+  const more = $('btn-more');
+  const menu = $('more-menu');
+  const closeMenu = () => { menu.hidden = true; more.setAttribute('aria-expanded', 'false'); };
+  more.addEventListener('click', (e) => {
+    e.stopPropagation();
+    menu.hidden = !menu.hidden;
+    more.setAttribute('aria-expanded', String(!menu.hidden));
+    $('m-download-vcd').disabled = !(state.result && state.result.vcdContent);
+    $('m-export-wave').disabled = !waveform.signals.length;
+    if (!menu.hidden) menu.querySelector('button:not(:disabled)').focus();
+  });
+  document.addEventListener('click', (e) => { if (!menu.contains(e.target)) closeMenu(); });
+  menu.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeMenu(); more.focus(); } });
+  menu.addEventListener('click', closeMenu);
+  $('m-gtkwave').addEventListener('click', openGtkwave);
+  $('m-download-vcd').addEventListener('click', () => state.result && download(state.result.vcdFile || 'dump.vcd', state.result.vcdContent));
+  $('m-download-files').addEventListener('click', downloadSources);
+  $('m-export-wave').addEventListener('click', () => waveform.exportImage());
+  $('m-export-svg').addEventListener('click', () => schematic.exportSVG());
+  $('m-export-png').addEventListener('click', () => schematic.exportPNG());
+  $('m-revert').addEventListener('click', revertProject);
+
+  // Phone view switch
+  document.querySelectorAll('.phone-switch button').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
+  document.querySelector('.app').dataset.view = 'design';
+
+  // Splitter
+  const split = $('split');
+  const sheet = $('sheet');
+  let drag = null;
+  split.addEventListener('pointerdown', (e) => {
+    drag = { y: e.clientY, h: $('results').getBoundingClientRect().height };
+    split.setPointerCapture(e.pointerId);
+    split.classList.add('dragging');
+  });
+  split.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const max = sheet.getBoundingClientRect().height - 200;
+    const h = Math.max(160, Math.min(max, drag.h - (e.clientY - drag.y)));
+    document.documentElement.style.setProperty('--results-h', `${h}px`);
+  });
+  const end = () => {
+    if (!drag) return;
+    drag = null;
+    split.classList.remove('dragging');
+    waveform.resize(); waveform.render(); schematic.zoomFit();
+  };
+  split.addEventListener('pointerup', end);
+  split.addEventListener('pointercancel', end);
+  split.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    const h = $('results').getBoundingClientRect().height + (e.key === 'ArrowUp' ? 24 : -24);
+    document.documentElement.style.setProperty('--results-h', `${Math.max(160, h)}px`);
+    waveform.resize(); waveform.render();
+  });
 }
+
+function setView(view) {
+  const app = document.querySelector('.app');
+  app.dataset.view = view;
+  document.querySelectorAll('.phone-switch button').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
+  if (view === 'results') requestAnimationFrame(() => { waveform.resize(); waveform.zoomFit(); });
+}
+
+function toggleExplorer() {
+  const app = $('app');
+  if (matchMedia('(max-width: 960px)').matches) app.classList.toggle('explorer-open');
+  else app.classList.toggle('explorer-hidden');
+  requestAnimationFrame(() => { waveform.resize(); waveform.render(); });
+}
+function closeExplorerOnPhone() { $('app').classList.remove('explorer-open'); }
+
+async function copyText(text, msg) {
+  if (!text) return;
+  try { await navigator.clipboard.writeText(text); setFinding(msg, null); }
+  catch (_) { setFinding('The browser blocked the clipboard. Select the text and copy it instead.', 'error'); }
+}
+
+async function openGtkwave() {
+  const p = state.project;
+  const disk = engines.disk;
+  if (!disk || !p || !p.diskPath) return;
+  const res = await disk.openGtkwave(p.diskPath, state.result && state.result.vcdFile);
+  setFinding(res.success ? res.message : `GTKWave: ${res.error}`, res.success ? 'ok' : 'error');
+}
+
+// ---------------------------------------------------------------------------
+// Results tabs and tools
+
+function bindResults() {
+  document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => activateTab(t.dataset.tab)));
+  $('btn-zoom-in').addEventListener('click', () => waveform.setZoom(waveform.zoom * 1.3));
+  $('btn-zoom-out').addEventListener('click', () => waveform.setZoom(waveform.zoom * 0.77));
+  $('btn-zoom-fit').addEventListener('click', () => waveform.zoomFit());
+  $('radix-select').addEventListener('change', (e) => waveform.setRadix(e.target.value));
+  $('signal-search-input').addEventListener('input', (e) => waveform.setFilter(e.target.value));
+  $('btn-schem-zoom-in').addEventListener('click', () => schematic.setZoom(schematic.zoom * 1.25));
+  $('btn-schem-zoom-out').addEventListener('click', () => schematic.setZoom(schematic.zoom * 0.8));
+  $('btn-schem-zoom-fit').addEventListener('click', () => schematic.zoomFit());
+  $('btn-export-svg').addEventListener('click', () => schematic.exportSVG());
+  $('btn-export-png').addEventListener('click', () => schematic.exportPNG());
+  $('btn-copy-console').addEventListener('click', () => copyText($('console-output').innerText, 'Console copied.'));
+  $('btn-clear-console').addEventListener('click', () => { $('console-output').innerHTML = ''; $('diag-list').innerHTML = ''; $('console-count').hidden = true; });
+  new ResizeObserver(() => { if (state.tab === 'waveform') { waveform.resize(); waveform.render(); } }).observe($('waveform-viewport'));
+}
+
+function activateTab(name) {
+  state.tab = name;
+  document.querySelectorAll('.tab').forEach((t) => {
+    const on = t.dataset.tab === name;
+    t.classList.toggle('active', on);
+    t.setAttribute('aria-selected', String(on));
+  });
+  document.querySelectorAll('.tab-tools').forEach((el) => { el.hidden = el.dataset.for !== name; });
+  $('waveform-tab').hidden = name !== 'waveform';
+  $('schematic-tab').hidden = name !== 'schematic';
+  $('console-tab').hidden = name !== 'console';
+  if (name === 'waveform') requestAnimationFrame(() => { waveform.resize(); waveform.zoomFit(); });
+  if (name === 'schematic') requestAnimationFrame(() => schematic.zoomFit());
+}
+
+// The signal names scroll with the waveform: a wheel over the names scrolls the plot.
+function forwardSignalListWheel() {
+  $('signal-list').addEventListener('wheel', (e) => {
+    $('waveform-viewport').scrollTop += e.deltaY;
+    e.preventDefault();
+  }, { passive: false });
+}
+
+// ---------------------------------------------------------------------------
+// Dialogs
+
+function bindDialogs() {
+  // Folder
+  $('btn-pick-folder').addEventListener('click', () => $('folder-input-picker').click());
+  $('btn-pick-files').addEventListener('click', () => $('files-input-picker').click());
+  $('folder-input-picker').addEventListener('change', (e) => { $('folder-dialog').close(); openBrowserFiles(e.target.files); e.target.value = ''; });
+  $('files-input-picker').addEventListener('change', (e) => { $('folder-dialog').close(); openBrowserFiles(e.target.files); e.target.value = ''; });
+  $('folder-dialog').addEventListener('close', () => {
+    if ($('folder-dialog').returnValue === 'default') openDiskFolder($('folder-path-input').value.trim());
+  });
+  $('btn-native-picker').addEventListener('click', async () => {
+    const dir = engines.desktop && await engines.desktop.selectFolder();
+    $('folder-dialog').close();
+    if (dir) openDiskFolder(dir);
+  });
+
+  // Settings
+  $('btn-test-server').addEventListener('click', async () => {
+    const out = $('server-test-result');
+    const url = $('server-url-input').value.trim();
+    if (!url) { out.textContent = 'Enter the server address first.'; out.className = 'field-help err'; return; }
+    out.textContent = 'Testing…';
+    out.className = 'field-help';
+    try {
+      const r = await fetch(new URL('api/health', url.endsWith('/') ? url : `${url}/`));
+      const h = await r.json();
+      out.textContent = `Connected: ${[h.tools.iverilog && `Icarus ${h.tools.iverilog}`, h.tools.ghdl && `GHDL ${h.tools.ghdl}`].filter(Boolean).join(', ') || 'no tools installed'}.`;
+      out.className = 'field-help ok';
+    } catch (_) {
+      out.textContent = 'Could not reach that server, or it does not allow requests from this site (ALLOWED_ORIGINS).';
+      out.className = 'field-help err';
+    }
+  });
+  $('settings-dialog').addEventListener('close', async () => {
+    if ($('settings-dialog').returnValue !== 'save') return;
+    const form = $('settings-form');
+    const s = { ...loadSettings(), serverUrl: $('server-url-input').value.trim(), engine: form.elements.engine.value };
+    saveSettings(s);
+    engines.settings = s;
+    setTheme(form.elements.theme.value);
+    await engines.connectServer();
+    await updateEngineChip();
+    setFinding('Settings saved.', null);
+  });
+}
+
+function openFolderDialog() {
+  const disk = engines.disk;
+  $('folder-disk').hidden = !disk;
+  $('btn-native-picker').hidden = !(disk && disk.id === 'desktop');
+  $('folder-path-input').value = (state.project && state.project.diskPath) || 'workspace/';
+  $('folder-dialog').showModal();
+}
+
+function openSettings() {
+  const s = loadSettings();
+  const form = $('settings-form');
+  $('server-url-input').value = s.serverUrl || '';
+  form.elements.engine.value = s.engine || 'auto';
+  form.elements.theme.value = safeGet(THEME_KEY) || 'system';
+  const out = $('server-test-result');
+  out.className = 'field-help';
+  out.textContent = engines.server
+    ? `Connected now: ${engines.server.label} (${engines.server.tool}).`
+    : 'Needed for VHDL on the hosted site. Your design files are sent to this server when you run.';
+  $('settings-dialog').showModal();
+}
+
+// ---------------------------------------------------------------------------
+// Keys
+
+function bindKeys() {
+  window.addEventListener('keydown', (e) => {
+    const mod = e.ctrlKey || e.metaKey;
+    if (!mod) return;
+    const k = e.key.toLowerCase();
+    if (k === 'enter') { e.preventDefault(); runSimulation(); }
+    else if (k === 's') { e.preventDefault(); saveProject(); }
+    else if (k === 'o') { e.preventDefault(); openFolderDialog(); }
+    else if (k === 'b') { e.preventDefault(); toggleExplorer(); }
+  });
+  matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (!safeGet(THEME_KEY)) setTheme('system'); });
+}
+
+// Exposed for debugging in the browser console.
+window.hdlStudio = { state, engines, runSimulation, isTauri };

@@ -1,468 +1,309 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>HDL EDA Studio | Verilog, VHDL & SEQUEL Mixed-Signal IDE</title>
+  <title>HDL EDA Studio</title>
+  <meta name="description" content="Write Verilog, simulate it with Icarus Verilog in your browser, and read the waveform and RTL schematic.">
+  <script>
+    // Set the theme before first paint: saved choice, else the system setting.
+    (function () {
+      var saved = new URLSearchParams(location.search).get('theme');
+      if (saved !== 'light' && saved !== 'dark') {
+        try { saved = localStorage.getItem('hdl-eda-studio.theme'); } catch (e) {}
+      }
+      var sys = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+      document.documentElement.dataset.theme = saved === 'light' || saved === 'dark' ? saved : sys;
+    })();
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23131217'/%3E%3Cpath d='M5 21h6V11h10v10h6' fill='none' stroke='%2346c28a' stroke-width='2.5'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
-  <!-- Monaco Editor Loader -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.45.0/min/vs/loader.min.js"></script>
 </head>
 <body>
+  <!-- One outline icon set, 16px, 1.5px stroke -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-play" viewBox="0 0 16 16"><path d="M4.5 3v10l8-5z" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-save" viewBox="0 0 16 16"><path d="M3 2.5h8l2.5 2.5v8.5h-10.5z M5.5 2.5v3h4v-3 M5 13.5v-4h6v4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></symbol>
+      <symbol id="i-more" viewBox="0 0 16 16"><circle cx="3.5" cy="8" r="1.25" fill="currentColor"/><circle cx="8" cy="8" r="1.25" fill="currentColor"/><circle cx="12.5" cy="8" r="1.25" fill="currentColor"/></symbol>
+      <symbol id="i-folder" viewBox="0 0 16 16"><path d="M1.75 4.25v8.5h12.5v-7h-6.5l-1.5-1.5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></symbol>
+      <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5.25" y="5.25" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.75 5.25v-2.5h-8v8h2.5" fill="none" stroke="currentColor" stroke-width="1.5"/></symbol>
+      <symbol id="i-panel" viewBox="0 0 16 16"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6 2.75v10.5" stroke="currentColor" stroke-width="1.5"/></symbol>
+      <symbol id="i-sun" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1v1.75M8 13.25V15M1 8h1.75M13.25 8H15M3.05 3.05l1.24 1.24M11.71 11.71l1.24 1.24M3.05 12.95l1.24-1.24M11.71 4.29l1.24-1.24" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+      <symbol id="i-moon" viewBox="0 0 16 16"><path d="M13.5 9.5A5.75 5.75 0 0 1 6.5 2.5a5.75 5.75 0 1 0 7 7z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></symbol>
+      <symbol id="i-gear" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+      <symbol id="i-keys" viewBox="0 0 16 16"><rect x="1.75" y="4.25" width="12.5" height="7.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4.5 9.25h7M4.5 6.75h.01M7 6.75h.01M9.5 6.75h.01M12 6.75h.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+      <symbol id="i-minus" viewBox="0 0 16 16"><path d="M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+      <symbol id="i-fit" viewBox="0 0 16 16"><path d="M2 5.5V2h3.5M10.5 2H14v3.5M14 10.5V14h-3.5M5.5 14H2v-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="i-download" viewBox="0 0 16 16"><path d="M8 2v8M4.75 7l3.25 3.25L11.25 7M2.5 13.5h11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="i-trash" viewBox="0 0 16 16"><path d="M2.5 4.25h11M6 4.25V2.5h4v1.75M4 4.25l.75 9.25h6.5L12 4.25" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></symbol>
+      <symbol id="i-close" viewBox="0 0 16 16"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+      <symbol id="i-menu" viewBox="0 0 16 16"><path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+      <symbol id="i-file" viewBox="0 0 16 16"><path d="M3.25 1.75h6l3.5 3.5v9h-9.5z M9.25 1.75v3.5h3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></symbol>
+    </defs>
+  </svg>
 
-  <!-- Top Navbar -->
-  <header class="top-navbar">
-    <div class="brand-group">
-      <a href="#" class="brand-logo" onclick="return false;">
-        <div class="brand-icon-box">⚡</div>
-        <span class="brand-title">HDL EDA Studio <span class="brand-version">v2.1</span></span>
-      </a>
-      <div class="engine-status-pill" id="engine-status-pill">
-        <span class="pulse-dot"></span>
-        <span id="engine-status-text">Icarus, GHDL & SEQUEL Engine</span>
-      </div>
-    </div>
-
-    <div class="nav-actions">
-      <!-- HDL / Engine Mode Segmented Control -->
-      <div class="segmented-control" id="lang-segmented-control" role="group" aria-label="Simulation Engine Mode">
-        <button class="segment-btn active" data-lang="verilog" id="btn-mode-verilog" title="SystemVerilog / Verilog mode (Icarus)">
-          <span>⚡</span> SystemVerilog
-        </button>
-        <button class="segment-btn" data-lang="vhdl" id="btn-mode-vhdl" title="VHDL mode (GHDL)">
-          <span>📐</span> VHDL
-        </button>
-        <button class="segment-btn" data-lang="sequel" id="btn-mode-sequel" title="SEQUEL Mixed-Signal & Circuit Simulation (IIT Bombay)">
-          <span>🔌</span> SEQUEL
-        </button>
-      </div>
-
-      <!-- Example Templates Dropdown -->
-      <div class="custom-select-wrapper">
-        <select id="example-select" class="custom-select" title="Choose a pre-built example template">
-          <option value="">📂 Load Example...</option>
-        </select>
-        <span class="select-arrow">▼</span>
+  <div class="app" id="app">
+    <!-- Explorer: the product, the open folder and the example catalogue -->
+    <aside class="explorer" id="explorer" aria-label="Explorer">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7"/><path d="M5 21h6V11h10v10h6"/></svg>
+        <span class="brand-name">HDL EDA Studio</span>
+        <button class="icon-btn phone-only" id="btn-close-explorer" aria-label="Close explorer"><svg><use href="#i-close"/></svg></button>
       </div>
 
-      <!-- SEQUEL Hub Trigger -->
-      <button class="btn btn-secondary" id="btn-open-sequel-hub" title="Open SEQUEL Circuit Explorer & GSEIM Interactive Animations">
-        <span>🔌</span> SEQUEL Hub
-      </button>
-
-      <!-- Project Actions -->
-      <button class="btn btn-secondary" id="btn-load-local" title="Load design and testbench from project folder">
-        <span>📂</span> Load Folder
-      </button>
-
-      <button class="btn btn-secondary" id="btn-save-local" title="Save current source files to disk (Ctrl+S)">
-        <span>💾</span> Save <span class="kbd-shortcut">Ctrl+S</span>
-      </button>
-
-      <!-- External GTKWave Launcher -->
-      <button class="btn btn-secondary" id="btn-launch-gtkwave" title="Open current VCD in external GTKWave viewer">
-        <span>🌊</span> GTKWave
-      </button>
-
-      <!-- Run Simulation Button -->
-      <button class="btn btn-primary" id="btn-run" title="Compile & Simulate (Ctrl+Enter)">
-        <span>▶</span> Run Simulation <span class="kbd-shortcut">Ctrl+↵</span>
-      </button>
-
-      <!-- Shortcuts / Help Modal Trigger -->
-      <button class="btn btn-secondary btn-icon-only" id="btn-shortcuts-modal" title="Keyboard Shortcuts & Help">
-        <span>⌨️</span>
-      </button>
-    </div>
-  </header>
-
-  <!-- Studio Main -->
-  <main class="studio-container">
-    <!-- Top Editors Split (Design & Testbench) -->
-    <div class="editors-pane">
-      <!-- Design Editor -->
-      <div class="editor-wrapper">
-        <div class="panel-header">
-          <div class="panel-title-group">
-            <span class="panel-file-icon" id="design-icon">📄</span>
-            <span class="panel-filename" id="design-filename">design.sv</span>
-            <select id="design-file-select" class="panel-file-select" title="Switch design file from project folder" style="display:none;"></select>
-            <span class="panel-badge module" id="design-badge">Module</span>
+      <div class="explorer-scroll">
+        <section class="nav-group" aria-labelledby="folder-label">
+          <div class="group-head">
+            <h2 class="group-label" id="folder-label">Open folder</h2>
+            <button class="text-btn" id="btn-open-folder" title="Open a folder (Ctrl+O)">Open…</button>
           </div>
-          <div class="panel-actions">
-            <button class="panel-btn" id="btn-copy-design" title="Copy Design Code">📋 Copy</button>
-            <button class="panel-btn" id="btn-clear-design" title="Clear Design Editor">🗑️ Clear</button>
-          </div>
+          <p class="folder-path" id="folder-path">–</p>
+          <ul class="file-list" id="file-list"></ul>
+        </section>
+
+        <section class="nav-group" aria-labelledby="lab-label">
+          <div class="group-head"><h2 class="group-label" id="lab-label">Lab experiments</h2><span class="group-count" id="lab-count"></span></div>
+          <ul class="nav-list" id="lab-list"></ul>
+        </section>
+
+        <section class="nav-group" aria-labelledby="starter-label">
+          <div class="group-head"><h2 class="group-label" id="starter-label">Starter examples</h2><span class="group-count" id="starter-count"></span></div>
+          <ul class="nav-list" id="starter-list"></ul>
+        </section>
+      </div>
+
+      <div class="explorer-foot">
+        <button class="foot-btn" id="btn-theme" aria-label="Switch theme"><svg><use href="#i-sun"/></svg><span id="theme-label">Light theme</span></button>
+        <button class="foot-btn" id="btn-settings"><svg><use href="#i-gear"/></svg><span>Settings</span></button>
+        <button class="foot-btn" id="btn-shortcuts"><svg><use href="#i-keys"/></svg><span>Shortcuts</span></button>
+      </div>
+    </aside>
+    <div class="explorer-scrim phone-only" id="explorer-scrim"></div>
+
+    <!-- The sheet: the work -->
+    <main class="sheet" id="sheet">
+      <header class="sheet-head">
+        <button class="icon-btn" id="btn-toggle-explorer" aria-label="Show or hide the explorer (Ctrl+B)" title="Explorer (Ctrl+B)"><svg><use href="#i-panel"/></svg></button>
+        <div class="title-block">
+          <h1 id="screen-title">Loading…</h1>
+          <span class="title-sub" id="screen-sub"></span>
         </div>
-        <div id="design-editor" class="editor-container"></div>
-      </div>
-
-      <!-- Testbench Editor -->
-      <div class="editor-wrapper">
-        <div class="panel-header">
-          <div class="panel-title-group">
-            <span class="panel-file-icon" id="testbench-icon">🧪</span>
-            <span class="panel-filename" id="testbench-filename">testbench.sv</span>
-            <select id="tb-file-select" class="panel-file-select" title="Switch testbench file from project folder" style="display:none;"></select>
-            <span class="panel-badge stimulus" id="testbench-badge">Stimulus</span>
-          </div>
-          <div class="panel-actions">
-            <button class="panel-btn" id="btn-copy-tb" title="Copy Testbench Code">📋 Copy</button>
-            <button class="panel-btn" id="btn-clear-tb" title="Clear Testbench Editor">🗑️ Clear</button>
-          </div>
-        </div>
-        <div id="testbench-editor" class="editor-container"></div>
-      </div>
-    </div>
-
-    <!-- Bottom Pane: Interactive Waveform & Console Output -->
-    <div class="bottom-pane">
-      <!-- Tabs Header -->
-      <div class="bottom-tabs-header">
-        <div class="tab-nav">
-          <button class="tab-nav-btn active" id="tab-waveform-btn">
-            <span>📈</span> Waveform Viewer
+        <div class="head-actions">
+          <button class="engine-chip" id="engine-chip" title="Which engine runs your code">
+            <span class="dot" aria-hidden="true"></span><span id="engine-label">Checking engines…</span>
           </button>
-          <button class="tab-nav-btn" id="tab-schematic-btn">
-            <span>🔲</span> RTL Schematic
-          </button>
-          <button class="tab-nav-btn" id="tab-console-btn">
-            <span>🖥️</span> Console Output
-          </button>
-        </div>
-
-        <!-- Waveform Toolbar Controls -->
-        <div class="toolbar-controls" id="waveform-controls">
-          <!-- Radix Selection -->
-          <div class="radix-control-group">
-            <span class="toolbar-label">Radix:</span>
-            <select id="radix-select" class="toolbar-select" title="Change multi-bit bus value format">
-              <option value="hex">HEX (0x..)</option>
-              <option value="bin">BIN (b..)</option>
-              <option value="dec">DEC (0..9)</option>
-              <option value="ascii">ASCII</option>
-            </select>
-          </div>
-
-          <div class="toolbar-divider"></div>
-
-          <!-- Zoom Actions -->
-          <div class="btn-group">
-            <button class="btn-icon" id="btn-zoom-in" title="Zoom In (+)">🔍+</button>
-            <button class="btn-icon" id="btn-zoom-out" title="Zoom Out (-)">🔍-</button>
-            <button class="btn-icon" id="btn-zoom-fit" title="Zoom to Fit">Fit</button>
-          </div>
-
-          <span class="zoom-indicator" id="zoom-indicator-text">100%</span>
-
-          <div class="toolbar-divider"></div>
-
-          <!-- Waveform Image Export -->
-          <button class="btn btn-secondary btn-sm" id="btn-export-waveform" title="Export waveform as PNG image">
-            <span>📷</span> Export Image
-          </button>
-        </div>
-
-        <!-- Schematic Toolbar Controls -->
-        <div class="toolbar-controls" id="schematic-controls" style="display: none;">
-          <div class="btn-group">
-            <button class="btn-icon" id="btn-schem-zoom-in" title="Zoom In (+)">🔍+</button>
-            <button class="btn-icon" id="btn-schem-zoom-out" title="Zoom Out (-)">🔍-</button>
-            <button class="btn-icon" id="btn-schem-zoom-fit" title="Reset View">Fit</button>
-          </div>
-
-          <div class="toolbar-divider"></div>
-
-          <button class="btn btn-secondary btn-sm" id="btn-export-schematic-svg" title="Export vector SVG">
-            <span>📐</span> Export SVG
-          </button>
-          <button class="btn btn-secondary btn-sm" id="btn-export-schematic-png" title="Export PNG image">
-            <span>📷</span> Export PNG
-          </button>
-        </div>
-      </div>
-
-      <!-- Tab Content: Waveform Viewer -->
-      <div class="tab-content active" id="waveform-tab">
-        <div class="waveform-container">
-          <!-- Left: Signal List & Value Readout -->
-          <div class="signal-sidebar">
-            <div class="signal-search-box">
-              <input type="text" id="signal-search-input" placeholder="🔍 Filter signals..." autocomplete="off" />
-            </div>
-            <div class="signal-sidebar-header">
-              <span class="col-name">Signal / Bus</span>
-              <span class="col-val">Value @ Cursor</span>
-            </div>
-            <div class="signal-list" id="signal-list">
-              <div class="empty-signals-state">No signals loaded. Run simulation to view waveforms.</div>
-            </div>
-          </div>
-
-          <!-- Right: Timing Diagram Canvas & Ruler -->
-          <div class="waveform-viewport-wrapper">
-            <div class="timeline-header" id="timeline-header"></div>
-            <div class="waveform-viewport" id="waveform-viewport">
-              <canvas id="waveform-canvas" class="waveform-canvas"></canvas>
+          <button class="btn btn-secondary" id="btn-save" title="Save (Ctrl+S)"><svg><use href="#i-save"/></svg><span>Save</span></button>
+          <button class="btn btn-primary" id="btn-run" title="Run (Ctrl+Enter)"><svg><use href="#i-play"/></svg><span id="run-label">Run</span><kbd>Ctrl ↵</kbd></button>
+          <div class="menu-wrap">
+            <button class="icon-btn" id="btn-more" aria-haspopup="menu" aria-expanded="false" aria-label="More actions"><svg><use href="#i-more"/></svg></button>
+            <div class="menu" id="more-menu" role="menu" hidden>
+              <button role="menuitem" id="m-gtkwave">Open waveform in GTKWave</button>
+              <button role="menuitem" id="m-download-vcd">Download VCD</button>
+              <button role="menuitem" id="m-download-files">Download source files</button>
+              <button role="menuitem" id="m-export-wave">Export waveform as PNG</button>
+              <button role="menuitem" id="m-export-svg">Export schematic as SVG</button>
+              <button role="menuitem" id="m-export-png">Export schematic as PNG</button>
+              <hr>
+              <button role="menuitem" id="m-revert">Revert to original files</button>
             </div>
           </div>
         </div>
+      </header>
+
+      <div class="finding" id="finding" role="status" aria-live="polite">
+        <span id="finding-text">Starting…</span>
+        <span class="finding-actions" id="finding-actions"></span>
       </div>
 
-      <!-- Tab Content: RTL Schematic Viewer -->
-      <div class="tab-content" id="schematic-tab">
-        <div class="schematic-viewport" id="schematic-container">
-          <div class="empty-schematic-state">
-            <div class="schem-icon">🔲</div>
-            <h3>Interactive RTL Schematic</h3>
-            <p>Run simulation or switch to RTL view to inspect synthesized gates, ports, and interconnections.</p>
+      <nav class="phone-switch phone-only" aria-label="View">
+        <button data-view="design" class="active">Design</button>
+        <button data-view="testbench">Testbench</button>
+        <button data-view="results">Results</button>
+      </nav>
+
+      <section class="editors" id="editors">
+        <div class="pane" id="pane-design" data-view="design">
+          <div class="pane-head">
+            <span class="pane-role">Design</span>
+            <span class="pane-file" id="design-filename">–</span>
+            <span class="pane-dirty" id="design-dirty" hidden>edited</span>
+            <button class="icon-btn small" id="btn-copy-design" aria-label="Copy design source" title="Copy"><svg><use href="#i-copy"/></svg></button>
           </div>
+          <div class="editor" id="design-editor" data-ui></div>
         </div>
-      </div>
+        <div class="pane" id="pane-tb" data-view="testbench">
+          <div class="pane-head">
+            <span class="pane-role">Testbench</span>
+            <span class="pane-file" id="testbench-filename">–</span>
+            <span class="pane-dirty" id="testbench-dirty" hidden>edited</span>
+            <button class="icon-btn small" id="btn-copy-tb" aria-label="Copy testbench source" title="Copy"><svg><use href="#i-copy"/></svg></button>
+          </div>
+          <div class="editor" id="testbench-editor" data-ui></div>
+        </div>
+      </section>
 
-      <!-- Tab Content: Console Output -->
-      <div class="tab-content" id="console-tab">
-        <div class="console-wrapper">
-          <div class="console-toolbar">
-            <span class="console-title">Simulator Logs & Compilation Messages</span>
-            <div class="console-actions">
-              <button class="btn-icon-text" id="btn-copy-console" title="Copy Console Logs">📋 Copy</button>
-              <button class="btn-icon-text" id="btn-clear-console" title="Clear Console">🗑️ Clear</button>
+      <div class="split" id="split" role="separator" aria-orientation="horizontal" aria-label="Resize the results panel" tabindex="0"></div>
+
+      <section class="results" id="results" data-view="results" aria-label="Results">
+        <div class="results-head">
+          <div class="tabs" role="tablist">
+            <button role="tab" class="tab active" id="tab-waveform" aria-selected="true" data-tab="waveform">Waveform</button>
+            <button role="tab" class="tab" id="tab-schematic" aria-selected="false" data-tab="schematic">Schematic</button>
+            <button role="tab" class="tab" id="tab-console" aria-selected="false" data-tab="console">Console <span class="tab-count" id="console-count" hidden></span></button>
+          </div>
+          <div class="tab-tools" data-for="waveform">
+            <span class="readout">Cursor <b id="cursor-time-display">–</b></span>
+            <label class="select-wrap"><span class="sr-only">Radix</span>
+              <select id="radix-select" aria-label="Number format for buses">
+                <option value="hex">Hex</option>
+                <option value="dec">Decimal</option>
+                <option value="bin">Binary</option>
+              </select>
+            </label>
+            <div class="tool-group">
+              <button class="icon-btn small" id="btn-zoom-out" aria-label="Zoom out"><svg><use href="#i-minus"/></svg></button>
+              <span class="readout narrow" id="zoom-indicator-text">100%</span>
+              <button class="icon-btn small" id="btn-zoom-in" aria-label="Zoom in"><svg><use href="#i-plus"/></svg></button>
+              <button class="icon-btn small" id="btn-zoom-fit" aria-label="Fit the whole run" title="Fit"><svg><use href="#i-fit"/></svg></button>
             </div>
           </div>
-          <div class="console-output" id="console-output"></div>
-        </div>
-      </div>
-    </div>
-  </main>
-
-  <!-- Studio Status Bar -->
-  <footer class="studio-footer">
-    <div class="footer-left">
-      <span class="status-item" id="status-message">Project: workspace/01_basic_gates</span>
-    </div>
-    <div class="footer-right">
-      <span class="status-badge" id="sim-time-badge">Sim: 0 ms</span>
-      <span class="status-badge" id="hdl-std-label">Mode: SystemVerilog-2012 (Icarus)</span>
-    </div>
-  </footer>
-
-  <!-- Toast Notification Container -->
-  <div id="toast-container" class="toast-container"></div>
-
-  <!-- Hidden native file inputs -->
-  <input type="file" id="folder-input-picker" webkitdirectory directory multiple style="display:none;" />
-  <input type="file" id="files-input-picker" multiple accept=".v,.sv,.vhd,.vhdl,.in" style="display:none;" />
-
-  <!-- Load Folder Modal -->
-  <div class="modal-overlay" id="folder-modal">
-    <div class="modal-box modal-box-lg">
-      <div class="modal-header">
-        <div class="modal-title">📂 Open HDL / SEQUEL Project Folder</div>
-        <button class="modal-close-btn" id="btn-close-folder-modal">&times;</button>
-      </div>
-      <div class="modal-body">
-        <p style="margin-bottom: 12px; color: var(--text-secondary); font-size: 13px;">
-          Choose a workspace directory containing your hardware design files (<code>.sv</code>, <code>.v</code>, <code>.vhd</code>, or <code>.in</code>).
-        </p>
-
-        <!-- Path Input Field with Action Button -->
-        <div style="display: flex; gap: 8px; margin-bottom: 14px;">
-          <input type="text" id="folder-path-input" class="modal-input" placeholder="workspace/01_basic_gates" style="flex: 1;" />
-          <button class="btn btn-primary" id="btn-confirm-load-folder">
-            <span>📂</span> Load Folder
-          </button>
-        </div>
-
-        <!-- Quick Presets -->
-        <div style="margin-bottom: 14px;">
-          <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-muted); margin-bottom: 6px;">
-            Workspace Presets
+          <div class="tab-tools" data-for="schematic" hidden>
+            <div class="tool-group">
+              <button class="icon-btn small" id="btn-schem-zoom-out" aria-label="Zoom out"><svg><use href="#i-minus"/></svg></button>
+              <span class="readout narrow" id="schematic-zoom-text">100%</span>
+              <button class="icon-btn small" id="btn-schem-zoom-in" aria-label="Zoom in"><svg><use href="#i-plus"/></svg></button>
+              <button class="icon-btn small" id="btn-schem-zoom-fit" aria-label="Fit" title="Fit"><svg><use href="#i-fit"/></svg></button>
+            </div>
+            <button class="btn btn-ghost small" id="btn-export-svg"><svg><use href="#i-download"/></svg>SVG</button>
+            <button class="btn btn-ghost small" id="btn-export-png"><svg><use href="#i-download"/></svg>PNG</button>
           </div>
-          <div class="quick-paths-grid">
-            <button class="quick-path-chip" data-path="workspace/01_basic_gates">
-              ⚡ 01_basic_gates (SV)
-            </button>
-            <button class="quick-path-chip" data-path="workspace/02_counter_4bit">
-              ⚡ 02_counter_4bit (SV)
-            </button>
-            <button class="quick-path-chip" data-path="workspace/03_fsm_detector">
-              ⚡ 03_fsm_detector (SV)
-            </button>
-            <button class="quick-path-chip" data-path="workspace/05_vhdl_logic_gates">
-              📐 05_vhdl_logic_gates (VHDL)
-            </button>
-            <button class="quick-path-chip" data-path="workspace/06_sequel_buck_ssw">
-              🔌 06_sequel_buck_ssw (SEQUEL)
-            </button>
+          <div class="tab-tools" data-for="console" hidden>
+            <button class="btn btn-ghost small" id="btn-copy-console"><svg><use href="#i-copy"/></svg>Copy</button>
+            <button class="btn btn-ghost small" id="btn-clear-console"><svg><use href="#i-trash"/></svg>Clear</button>
           </div>
         </div>
 
-        <!-- System File Pickers -->
-        <div style="display: flex; gap: 10px; padding-top: 12px; border-top: 1px solid var(--border-color);">
-          <button class="btn btn-secondary" id="btn-trigger-folder-picker" title="Pick directory using browser folder picker">
-            <span>📁</span> Browse OS Folder...
-          </button>
-          <button class="btn btn-secondary" id="btn-trigger-files-picker" title="Pick individual HDL source files">
-            <span>📄</span> Select Files Directly...
-          </button>
+        <div class="tab-body" id="waveform-tab" role="tabpanel" aria-labelledby="tab-waveform">
+          <div class="wave">
+            <div class="wave-signals">
+              <input type="search" id="signal-search-input" class="input small" placeholder="Filter signals" aria-label="Filter signals">
+              <div class="signal-list" id="signal-list"></div>
+            </div>
+            <div class="wave-main">
+              <div class="timeline-header" id="timeline-header"></div>
+              <div class="waveform-viewport" id="waveform-viewport"></div>
+              <div class="wave-empty" id="wave-empty">
+                <p id="wave-empty-text">Run the simulation (Ctrl+Enter) to see the waveform.</p>
+              </div>
+            </div>
+            <aside class="wave-log" aria-label="Simulation output">
+              <div class="wave-log-head">Output <span class="muted" id="log-hint"></span></div>
+              <ol class="log-lines" id="log-lines"></ol>
+            </aside>
+          </div>
         </div>
 
-        <!-- Preview of Found Files -->
-        <div id="modal-folder-preview" style="display: none; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border-color);">
-          <div style="font-size: 12px; font-weight: 600; color: var(--accent-cyan); margin-bottom: 6px;" id="modal-preview-title">
-            Found Files:
-          </div>
-          <div class="modal-files-list" id="modal-files-list"></div>
+        <div class="tab-body" id="schematic-tab" role="tabpanel" aria-labelledby="tab-schematic" hidden>
+          <div class="schematic-container" id="schematic-container"></div>
+          <p class="schematic-note">Drawn from the design source by a pattern parser, not by synthesis. Check it against your RTL.</p>
         </div>
-      </div>
-    </div>
+
+        <div class="tab-body" id="console-tab" role="tabpanel" aria-labelledby="tab-console" hidden>
+          <ul class="diag-list" id="diag-list"></ul>
+          <div class="console" id="console-output"></div>
+        </div>
+      </section>
+    </main>
   </div>
 
-  <!-- SEQUEL Mixed-Signal & GSEIM Hub Modal -->
-  <div class="modal-overlay" id="sequel-hub-modal">
-    <div class="modal-box modal-box-xl">
-      <div class="modal-header">
-        <div class="modal-title-group">
-          <div class="modal-title">🔌 SEQUEL Mixed-Signal & GSEIM Power Electronics Hub</div>
-          <div class="modal-subtitle">443 Circuit Topologies • 216 Interactive Animations • IIT Bombay Simulation Engine</div>
+  <!-- Open folder -->
+  <dialog class="dialog" id="folder-dialog" aria-labelledby="folder-dialog-title">
+    <form method="dialog" class="dialog-body">
+      <header class="dialog-head"><h2 id="folder-dialog-title">Open a folder</h2><button class="icon-btn" value="cancel" aria-label="Close"><svg><use href="#i-close"/></svg></button></header>
+      <div id="folder-disk" hidden>
+        <label class="field-label" for="folder-path-input">Folder on this computer</label>
+        <div class="joined">
+          <input class="input" id="folder-path-input" placeholder="workspace/exp04_bin_to_gray" autocomplete="off" spellcheck="false">
+          <button class="btn btn-primary" id="btn-open-path" value="default">Open</button>
         </div>
-        <button class="modal-close-btn" id="btn-close-sequel-hub">&times;</button>
+        <p class="field-help" id="folder-disk-help">A path inside this project (workspace/…) or an absolute path. The server reads its .v, .sv and .vhd files.</p>
+        <button type="button" class="btn btn-secondary" id="btn-native-picker" hidden><svg><use href="#i-folder"/></svg>Choose with the system dialog</button>
       </div>
-
-      <!-- Hub Navigation Tabs -->
-      <div class="hub-tabs-header">
-        <button class="hub-tab-btn active" id="hub-tab-circuits-btn">⚡ Circuits & Schematics (443)</button>
-        <button class="hub-tab-btn" id="hub-tab-animations-btn">🎬 Interactive Animations (216)</button>
-        <button class="hub-tab-btn" id="hub-tab-docs-btn">📚 Course & Theory Slides</button>
-      </div>
-
-      <div class="modal-body hub-modal-body">
-        <!-- Search and Filter Bar -->
-        <div class="hub-filter-bar">
-          <input type="text" id="hub-search-input" class="hub-search-input" placeholder="🔍 Search circuits, converters, inverters, filters, opamps..." />
-          <select id="hub-category-select" class="hub-category-select">
-            <option value="">All Categories</option>
-          </select>
-        </div>
-
-        <!-- View 1: Circuits Grid -->
-        <div class="hub-view-container active" id="hub-circuits-view">
-          <div class="hub-cards-grid" id="hub-circuits-grid">
-            <div class="hub-loading">Loading SEQUEL circuit catalog...</div>
-          </div>
-        </div>
-
-        <!-- View 2: Animations Grid & Player -->
-        <div class="hub-view-container" id="hub-animations-view">
-          <div class="animation-player-layout">
-            <div class="animation-list-sidebar" id="hub-animations-list"></div>
-            <div class="animation-player-frame-wrapper">
-              <div class="animation-player-header" id="animation-player-header">
-                <span id="active-anim-title">Select an interactive GSEIM simulation to preview</span>
-                <a id="active-anim-link" href="#" target="_blank" class="btn btn-secondary btn-sm" style="display:none;">Open in Fullscreen ↗</a>
-              </div>
-              <iframe id="animation-iframe" class="animation-iframe" src="about:blank"></iframe>
-            </div>
-          </div>
-        </div>
-
-        <!-- View 3: Theory & Slides -->
-        <div class="hub-view-container" id="hub-docs-view">
-          <div class="hub-docs-grid">
-            <div class="hub-doc-card">
-              <div class="doc-icon">📘</div>
-              <div class="doc-info">
-                <h4>SEQUEL User's Manual (Part 1)</h4>
-                <p>Circuit simulation fundamentals, element definitions, DC, AC, and Transient analysis.</p>
-                <a href="/sequel_hub/docs/sequel_manual_1.pdf" target="_blank" class="btn btn-secondary btn-sm">Read Manual ↗</a>
-              </div>
-            </div>
-            <div class="hub-doc-card">
-              <div class="doc-icon">📘</div>
-              <div class="doc-info">
-                <h4>SEQUEL User's Manual (Part 2)</h4>
-                <p>Steady-State Waveform (SSW) solver, event-driven digital logic, and user-defined C++ models.</p>
-                <a href="/sequel_hub/docs/sequel_manual_2.pdf" target="_blank" class="btn btn-secondary btn-sm">Read Manual ↗</a>
-              </div>
-            </div>
-            <div class="hub-doc-card">
-              <div class="doc-icon">📊</div>
-              <div class="doc-info">
-                <h4>Circuit Simulation Techniques</h4>
-                <p>Lecture slide deck by Prof. M.B. Patil covering numerical algorithms and matrix formulation.</p>
-                <a href="/sequel_hub/docs/circuit_sim_1.pdf" target="_blank" class="btn btn-secondary btn-sm">View Slides ↗</a>
-              </div>
-            </div>
-            <div class="hub-doc-card">
-              <div class="doc-icon">📊</div>
-              <div class="doc-info">
-                <h4>Circuit Simulation: Transient Analysis</h4>
-                <p>In-depth coverage of integration methods (Trapezoidal, Backward Euler, Gear) and convergence.</p>
-                <a href="/sequel_hub/docs/circuit_sim_2.pdf" target="_blank" class="btn btn-secondary btn-sm">View Slides ↗</a>
-              </div>
-            </div>
-            <div class="hub-doc-card">
-              <div class="doc-icon">📑</div>
-              <div class="doc-info">
-                <h4>SEQUEL Errata & Numerical Notes</h4>
-                <p>Numerical integration errata, formula corrections, and simulation solver hints.</p>
-                <a href="/sequel_hub/docs/errata.pdf" target="_blank" class="btn btn-secondary btn-sm">View Notes ↗</a>
-              </div>
-            </div>
-          </div>
+      <div id="folder-browser">
+        <p class="field-help">Pick a folder or files from your computer. They are read in this browser and are not uploaded anywhere.</p>
+        <div class="button-row">
+          <button type="button" class="btn btn-secondary" id="btn-pick-folder"><svg><use href="#i-folder"/></svg>Choose folder</button>
+          <button type="button" class="btn btn-secondary" id="btn-pick-files"><svg><use href="#i-file"/></svg>Choose files</button>
         </div>
       </div>
-    </div>
-  </div>
+    </form>
+  </dialog>
+  <input type="file" id="folder-input-picker" webkitdirectory directory multiple hidden>
+  <input type="file" id="files-input-picker" multiple accept=".v,.sv,.vh,.svh,.vhd,.vhdl,.mem,.hex,.txt" hidden>
 
-  <!-- Keyboard Shortcuts Modal -->
-  <div class="modal-overlay" id="shortcuts-modal">
-    <div class="modal-box">
-      <div class="modal-header">
-        <div class="modal-title">⌨️ Keyboard Shortcuts & Tips</div>
-        <button class="modal-close-btn" id="btn-close-modal">&times;</button>
+  <!-- Settings -->
+  <dialog class="dialog" id="settings-dialog" aria-labelledby="settings-title">
+    <form method="dialog" class="dialog-body" id="settings-form">
+      <header class="dialog-head"><h2 id="settings-title">Settings</h2><button class="icon-btn" value="cancel" aria-label="Close"><svg><use href="#i-close"/></svg></button></header>
+
+      <fieldset class="field">
+        <legend class="field-label">Simulation engine</legend>
+        <label class="radio"><input type="radio" name="engine" value="auto" checked> Automatic: this computer first; a remote server only for VHDL</label>
+        <label class="radio"><input type="radio" name="engine" value="browser"> Prefer the browser (Verilog only)</label>
+        <label class="radio"><input type="radio" name="engine" value="server"> Prefer the server</label>
+      </fieldset>
+
+      <div class="field">
+        <label class="field-label" for="server-url-input">Simulation server</label>
+        <div class="joined">
+          <input class="input" id="server-url-input" placeholder="https://your-server.fly.dev" autocomplete="off" spellcheck="false">
+          <button type="button" class="btn btn-secondary" id="btn-test-server">Test</button>
+        </div>
+        <p class="field-help" id="server-test-result">Needed for VHDL on the hosted site. Your design files are sent to this server when you run.</p>
       </div>
-      <div class="modal-body">
-        <div class="shortcut-row">
-          <span>Run Simulation & Compile</span>
-          <div class="shortcut-keys"><kbd>Ctrl</kbd> + <kbd>Enter</kbd></div>
-        </div>
-        <div class="shortcut-row">
-          <span>Save Design & Testbench</span>
-          <div class="shortcut-keys"><kbd>Ctrl</kbd> + <kbd>S</kbd></div>
-        </div>
-        <div class="shortcut-row">
-          <span>Open Load Folder Dialog</span>
-          <div class="shortcut-keys"><kbd>Ctrl</kbd> + <kbd>O</kbd></div>
-        </div>
-        <div class="shortcut-row">
-          <span>Open SEQUEL Hub</span>
-          <div class="shortcut-keys"><kbd>Ctrl</kbd> + <kbd>H</kbd></div>
-        </div>
-        <div class="shortcut-row">
-          <span>Zoom In / Out Waveform</span>
-          <div class="shortcut-keys"><kbd>Ctrl</kbd> + <kbd>Wheel</kbd></div>
-        </div>
-        <div class="shortcut-row">
-          <span>Scrub Waveform Cursor</span>
-          <div class="shortcut-keys"><kbd>Click & Drag</kbd> on Canvas</div>
-        </div>
-        <div class="shortcut-row">
-          <span>Filter Signals in Sidebar</span>
-          <div class="shortcut-keys">Type in Search Box</div>
-        </div>
-        <div class="shortcut-row">
-          <span>Change Display Radix</span>
-          <div class="shortcut-keys"><kbd>Radix Dropdown</kbd></div>
+
+      <div class="field">
+        <span class="field-label">Theme</span>
+        <div class="segmented" role="radiogroup" aria-label="Theme">
+          <label><input type="radio" name="theme" value="system"><span>System</span></label>
+          <label><input type="radio" name="theme" value="light"><span>Light</span></label>
+          <label><input type="radio" name="theme" value="dark"><span>Dark</span></label>
         </div>
       </div>
-    </div>
-  </div>
 
-  <!-- Scripts -->
+      <footer class="dialog-foot">
+        <button class="btn btn-secondary" value="cancel">Cancel</button>
+        <button class="btn btn-primary" value="save" id="btn-save-settings">Save</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- Shortcuts -->
+  <dialog class="dialog" id="shortcuts-dialog" aria-labelledby="shortcuts-title">
+    <form method="dialog" class="dialog-body">
+      <header class="dialog-head"><h2 id="shortcuts-title">Keyboard shortcuts</h2><button class="icon-btn" value="cancel" aria-label="Close"><svg><use href="#i-close"/></svg></button></header>
+      <table class="keys">
+        <tbody>
+          <tr><td>Run the simulation</td><td><kbd>Ctrl</kbd> <kbd>Enter</kbd></td></tr>
+          <tr><td>Save</td><td><kbd>Ctrl</kbd> <kbd>S</kbd></td></tr>
+          <tr><td>Open a folder</td><td><kbd>Ctrl</kbd> <kbd>O</kbd></td></tr>
+          <tr><td>Show or hide the explorer</td><td><kbd>Ctrl</kbd> <kbd>B</kbd></td></tr>
+          <tr><td>Zoom the waveform</td><td><kbd>Ctrl</kbd> + wheel</td></tr>
+          <tr><td>Move the waveform cursor</td><td>Click a time in Output</td></tr>
+        </tbody>
+      </table>
+      <p class="field-help">On a Mac, use <kbd>Cmd</kbd> in place of <kbd>Ctrl</kbd>.</p>
+    </form>
+  </dialog>
+
   <script src="waveform.js"></script>
   <script src="schematic.js"></script>
-  <script src="app.js"></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>

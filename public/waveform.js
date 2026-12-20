@@ -1,6 +1,10 @@
 /**
- * High-Performance Interactive Digital Waveform Engine & VCD Parser
- * CollectUI / Modern EDA Edition with Drag-and-Drop Signal Reordering
+ * Waveform viewer: VCD parser and canvas renderer.
+ *
+ * Colours come from the page's CSS custom properties (--wave-*), read by applyTheme(),
+ * so the viewer follows the light and dark themes. Features: drag-and-drop signal
+ * order, filter, radix, zoom (Ctrl/Alt + wheel), a cursor with values per signal, and
+ * PNG export. setCursor() lets the console move the cursor to a simulation time.
  */
 class WaveformEngine {
   constructor(canvasContainer, signalListContainer, timelineHeader) {
@@ -8,27 +12,50 @@ class WaveformEngine {
     this.signalListContainer = signalListContainer;
     this.timelineHeader = timelineHeader;
 
-    this.signals = [];        // All parsed signal descriptors
-    this.visibleSignals = []; // Signals filtered by query
+    this.signals = [];        // every parsed signal
+    this.visibleSignals = []; // signals that pass the filter
     this.filterQuery = '';
 
-    this.timeScale = "ns";
+    this.timeScale = 'ns';    // display unit chosen by parseVCD
     this.minTime = 0;
     this.maxTime = 100;
     this.cursorTime = 0;
 
-    // Viewport & Zoom parameters
     this.baseZoom = 15;
-    this.zoom = 15; // pixels per time unit
+    this.zoom = 15;           // pixels per display unit
     this.scrollLeft = 0;
-    this.rowHeight = 36;
+    this.rowHeight = 32;
     this.headerHeight = 28;
 
-    this.radixMode = 'hex'; // 'hex', 'bin', 'dec', 'ascii'
+    this.radixMode = 'hex';
     this.hoveredSignalIndex = -1;
+    this.onCursorChange = null; // (timeInDisplayUnits) => void
 
+    this.applyTheme();
     this.initDOM();
     this.bindEvents();
+  }
+
+  applyTheme() {
+    const css = getComputedStyle(document.documentElement);
+    const v = (name, fallback) => (css.getPropertyValue(name).trim() || fallback);
+    this.theme = {
+      bg: v('--wave-bg', '#131217'),
+      header: v('--wave-header', '#171719'),
+      grid: v('--wave-grid', '#1f1e23'),
+      rule: v('--wave-rule', '#1b1a1f'),
+      hover: v('--wave-hover', 'rgba(255,255,255,0.04)'),
+      trace: v('--wave-trace', '#46c28a'),
+      traceFill: v('--wave-trace-fill', 'rgba(70,194,138,0.14)'),
+      bus: v('--wave-bus', '#e6e6e8'),
+      busFill: v('--wave-bus-fill', 'rgba(255,255,255,0.04)'),
+      unknown: v('--wave-x', '#e5566f'),
+      highZ: v('--wave-z', '#d9a441'),
+      cursor: v('--wave-cursor', '#ffffff'),
+      text: v('--text', '#ffffff'),
+      muted: v('--muted', '#8a8c92'),
+      mono: v('--font-mono', '"IBM Plex Mono", monospace')
+    };
   }
 
   initDOM() {
@@ -46,60 +73,38 @@ class WaveformEngine {
   }
 
   bindEvents() {
-    window.addEventListener('resize', () => this.resize());
+    window.addEventListener('resize', () => { this.resize(); this.render(); });
 
-    // Mouse Move & Cursor scrubbing
     const handleScrub = (e) => {
       const rect = this.canvas.getBoundingClientRect();
-      const x = e.clientX - rect.left + this.canvasContainer.scrollLeft;
+      const x = e.clientX - rect.left;
       const t = Math.max(this.minTime, Math.min(this.maxTime, x / this.zoom));
-      this.cursorTime = Math.round(t * 10) / 10;
+      this.setCursor(Math.round(t * 1000) / 1000, { notify: true });
 
-      // Determine hovered signal row
-      const y = e.clientY - rect.top + this.canvasContainer.scrollTop;
+      const y = e.clientY - rect.top;
       const rowIndex = Math.floor(y / this.rowHeight);
-      if (rowIndex >= 0 && rowIndex < this.visibleSignals.length) {
-        this.setHoveredRow(rowIndex);
-      } else {
-        this.setHoveredRow(-1);
-      }
-
+      this.setHoveredRow(rowIndex >= 0 && rowIndex < this.visibleSignals.length ? rowIndex : -1);
       this.render();
-      this.updateSignalValuesAtCursor();
     };
 
     let isMouseDown = false;
-    this.canvasContainer.addEventListener('mousedown', (e) => {
-      isMouseDown = true;
-      handleScrub(e);
+    this.canvasContainer.addEventListener('pointerdown', (e) => { isMouseDown = true; handleScrub(e); });
+    window.addEventListener('pointerup', () => { isMouseDown = false; });
+    this.canvasContainer.addEventListener('pointermove', (e) => {
+      if (isMouseDown || e.pointerType === 'mouse') handleScrub(e);
     });
+    this.canvasContainer.addEventListener('pointerleave', () => { this.setHoveredRow(-1); this.render(); });
 
-    window.addEventListener('mouseup', () => {
-      isMouseDown = false;
-    });
-
-    this.canvasContainer.addEventListener('mousemove', (e) => {
-      handleScrub(e);
-    });
-
-    this.canvasContainer.addEventListener('mouseleave', () => {
-      this.setHoveredRow(-1);
-      this.render();
-    });
-
-    // Horizontal Scroll sync
     this.canvasContainer.addEventListener('scroll', () => {
       this.scrollLeft = this.canvasContainer.scrollLeft;
       this.timelineHeader.scrollLeft = this.scrollLeft;
-      this.renderTimeline();
+      this.signalListContainer.scrollTop = this.canvasContainer.scrollTop;
     });
 
-    // Zoom with Ctrl + Wheel
     this.canvasContainer.addEventListener('wheel', (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey) {
         e.preventDefault();
-        const delta = e.deltaY < 0 ? 1.25 : 0.8;
-        this.setZoom(this.zoom * delta);
+        this.setZoom(this.zoom * (e.deltaY < 0 ? 1.25 : 0.8));
       }
     }, { passive: false });
   }
@@ -107,28 +112,28 @@ class WaveformEngine {
   setHoveredRow(index) {
     if (this.hoveredSignalIndex === index) return;
     this.hoveredSignalIndex = index;
-
-    // Sync highlight in sidebar
-    const rows = this.signalListContainer.querySelectorAll('.signal-row');
-    rows.forEach((row, i) => {
-      if (i === index) {
-        row.classList.add('highlighted');
-      } else {
-        row.classList.remove('highlighted');
-      }
+    this.signalListContainer.querySelectorAll('.signal-row').forEach((row, i) => {
+      row.classList.toggle('highlighted', i === index);
     });
+  }
+
+  /** Move the cursor (time in display units). notify: tell onCursorChange. scroll: bring it into view. */
+  setCursor(t, { notify = false, scroll = false } = {}) {
+    this.cursorTime = Math.max(this.minTime, Math.min(this.maxTime, t));
+    if (scroll) {
+      const x = this.cursorTime * this.zoom;
+      const vp = this.canvasContainer;
+      if (x < vp.scrollLeft + 40 || x > vp.scrollLeft + vp.clientWidth - 40) vp.scrollLeft = Math.max(0, x - vp.clientWidth / 2);
+    }
+    this.render();
+    this.updateSignalValuesAtCursor();
+    if (notify && this.onCursorChange) this.onCursorChange(this.cursorTime);
   }
 
   setFilter(query) {
     this.filterQuery = (query || '').toLowerCase().trim();
-    if (!this.filterQuery) {
-      this.visibleSignals = [...this.signals];
-    } else {
-      this.visibleSignals = this.signals.filter(s => 
-        s.shortName.toLowerCase().includes(this.filterQuery) ||
-        s.name.toLowerCase().includes(this.filterQuery)
-      );
-    }
+    this.visibleSignals = !this.filterQuery ? [...this.signals] : this.signals.filter((s) =>
+      s.shortName.toLowerCase().includes(this.filterQuery) || s.name.toLowerCase().includes(this.filterQuery));
     this.renderSignalList();
     this.resize();
     this.render();
@@ -142,7 +147,7 @@ class WaveformEngine {
   }
 
   zoomFit() {
-    const availableWidth = Math.max(200, (this.canvasContainer.clientWidth || 800) - 60);
+    const availableWidth = Math.max(200, (this.canvasContainer.clientWidth || 800) - 24);
     const duration = Math.max(0.1, this.maxTime - this.minTime);
     this.zoom = Math.max(0.01, availableWidth / duration);
     this.updateZoomIndicator();
@@ -152,16 +157,21 @@ class WaveformEngine {
 
   updateZoomIndicator() {
     const el = document.getElementById('zoom-indicator-text');
-    if (el) {
-      const pct = Math.round((this.zoom / this.baseZoom) * 100);
-      el.innerText = `${Math.max(1, pct)}%`;
-    }
+    if (el) el.textContent = `${Math.max(1, Math.round((this.zoom / this.baseZoom) * 100))}%`;
   }
 
   setRadix(radix) {
     this.radixMode = radix;
     this.render();
     this.updateSignalValuesAtCursor();
+  }
+
+  clear() {
+    this.signals = [];
+    this.visibleSignals = [];
+    this.renderSignalList();
+    this.resize();
+    this.render();
   }
 
   parseVCD(vcdText) {
@@ -313,19 +323,9 @@ class WaveformEngine {
         c.time = Math.round(c.time * scaleToDisplay * 1000000) / 1000000;
       });
 
-      // Auto-detect analog signals from names or numeric value patterns if not already flagged
-      if (!sig.isAnalog) {
-        const lowerName = sig.name.toLowerCase();
-        const isAnalogName = lowerName.startsWith('v_') || lowerName.startsWith('i_') || 
-                             lowerName.includes('.v_') || lowerName.includes('.i_') ||
-                             lowerName.startsWith('v(') || lowerName.startsWith('i(') ||
-                             lowerName.includes('vout') || lowerName.includes('v_out') ||
-                             lowerName.includes('i_ind') || lowerName.includes('v_sw') ||
-                             lowerName.includes('vc') || lowerName.includes('ic');
-        if (isAnalogName && sig.changes.length > 0) {
-          sig.isAnalog = true;
-        }
-      }
+      // Only VCD `real` variables are analog. (A name-based guess that marked any net
+      // containing "ic", "vc" or "v_" as analog was removed with SEQUEL: it turned
+      // ordinary digital nets into analog traces.)
 
       // If analog, convert all string changes to numbers and compute min / max span
       if (sig.isAnalog && sig.changes.length > 0) {
@@ -382,43 +382,27 @@ class WaveformEngine {
   formatValue(val, width, radix = this.radixMode, sig = null) {
     if (val === null || val === undefined) return 'x';
 
-    // Handle Analog Floating Point Signals
+    // `real` signals
     if (typeof val === 'number' || (sig && sig.isAnalog)) {
       const num = typeof val === 'number' ? val : parseFloat(val);
       if (isNaN(num)) return 'x';
-      const sName = sig ? sig.name.toLowerCase() : '';
-      let unit = '';
-      if (sName.startsWith('v_') || sName.includes('v(') || sName.includes('vout') || sName.includes('vsw') || sName.includes('vc')) {
-        unit = ' V';
-      } else if (sName.startsWith('i_') || sName.includes('i(') || sName.includes('i_ind') || sName.includes('ic') || sName.includes('il')) {
-        unit = ' A';
-      }
-
-      if (Math.abs(num) >= 100) return num.toFixed(1) + unit;
-      if (Math.abs(num) >= 10) return num.toFixed(2) + unit;
-      if (Math.abs(num) >= 0.001) return num.toFixed(3) + unit;
-      if (num === 0) return '0.00' + unit;
-      return num.toExponential(2) + unit;
+      if (num === 0) return '0';
+      if (Math.abs(num) >= 100) return num.toFixed(1);
+      if (Math.abs(num) >= 0.001) return num.toFixed(3);
+      return num.toExponential(2);
     }
 
     if (val === 'x' || val === 'z') return val.toUpperCase();
     if (width === 1) return val;
 
+    // A bus with any x or z bit shows its bits rather than a number.
+    if (/[xz]/i.test(String(val))) return String(val).toUpperCase().padStart(width, '0');
     try {
-      const cleanBinary = String(val).replace(/[^01]/g, '0');
-      const num = parseInt(cleanBinary, 2);
-      if (isNaN(num)) return String(val);
-
-      if (radix === 'hex') {
-        const hexDigits = Math.ceil(width / 4);
-        return '0x' + num.toString(16).toUpperCase().padStart(hexDigits, '0');
-      } else if (radix === 'dec') {
-        return num.toString(10);
-      } else if (radix === 'ascii') {
-        return String.fromCharCode(num & 0xFF) || val;
-      } else {
-        return String(val).padStart(width, '0');
-      }
+      const num = BigInt('0b' + (String(val) || '0'));
+      if (radix === 'hex') return '0x' + num.toString(16).toUpperCase().padStart(Math.ceil(width / 4), '0');
+      if (radix === 'dec') return num.toString(10);
+      if (radix === 'ascii') return String.fromCharCode(Number(num & 0xFFn)) || String(val);
+      return String(val).padStart(width, '0');
     } catch (e) {
       return String(val);
     }
@@ -427,34 +411,26 @@ class WaveformEngine {
   getValueAtTime(signal, t) {
     if (!signal.changes || signal.changes.length === 0) return 'x';
 
-    // Smooth Linear Interpolation for Continuous Analog Signals
     if (signal.isAnalog) {
       const changes = signal.changes;
       if (t <= changes[0].time) return changes[0].val;
       if (t >= changes[changes.length - 1].time) return changes[changes.length - 1].val;
-
       for (let i = 0; i < changes.length - 1; i++) {
         const c1 = changes[i];
         const c2 = changes[i + 1];
         if (t >= c1.time && t <= c2.time) {
           const dt = c2.time - c1.time;
           const ratio = dt > 0 ? (t - c1.time) / dt : 0;
-          const v1 = typeof c1.val === 'number' ? c1.val : parseFloat(c1.val) || 0;
-          const v2 = typeof c2.val === 'number' ? c2.val : parseFloat(c2.val) || 0;
-          return v1 + ratio * (v2 - v1);
+          return c1.val + ratio * (c2.val - c1.val);
         }
       }
       return changes[changes.length - 1].val;
     }
 
-    // Step function for discrete digital signals
     let lastVal = signal.changes[0].val;
     for (let i = 0; i < signal.changes.length; i++) {
-      if (signal.changes[i].time <= t) {
-        lastVal = signal.changes[i].val;
-      } else {
-        break;
-      }
+      if (signal.changes[i].time <= t) lastVal = signal.changes[i].val;
+      else break;
     }
     return lastVal;
   }
@@ -466,17 +442,12 @@ class WaveformEngine {
     const movedSignal = this.visibleSignals[fromIndex];
     this.visibleSignals.splice(fromIndex, 1);
 
-    let insertIndex = toIndex;
-    if (fromIndex < toIndex) {
-      insertIndex = isAfter ? toIndex : toIndex - 1;
-    } else {
-      insertIndex = isAfter ? toIndex + 1 : toIndex;
-    }
+    let insertIndex;
+    if (fromIndex < toIndex) insertIndex = isAfter ? toIndex : toIndex - 1;
+    else insertIndex = isAfter ? toIndex + 1 : toIndex;
     insertIndex = Math.max(0, Math.min(this.visibleSignals.length, insertIndex));
-
     this.visibleSignals.splice(insertIndex, 0, movedSignal);
 
-    // Sync master list order
     const masterFrom = this.signals.indexOf(movedSignal);
     if (masterFrom !== -1) {
       this.signals.splice(masterFrom, 1);
@@ -492,12 +463,9 @@ class WaveformEngine {
   renderSignalList() {
     this.signalListContainer.innerHTML = '';
     if (this.visibleSignals.length === 0) {
-      const empty = document.createElement('div');
-      empty.style.padding = '16px 12px';
-      empty.style.color = 'var(--text-muted)';
-      empty.style.fontSize = '11px';
-      empty.style.textAlign = 'center';
-      empty.innerText = this.signals.length === 0 ? 'No signals in VCD' : 'No matching signals';
+      const empty = document.createElement('p');
+      empty.className = 'signal-empty';
+      empty.textContent = this.signals.length === 0 ? 'No signals yet.' : 'No signal matches the filter.';
       this.signalListContainer.appendChild(empty);
       return;
     }
@@ -508,69 +476,46 @@ class WaveformEngine {
       item.style.height = `${this.rowHeight}px`;
       item.draggable = true;
       item.dataset.index = idx;
+      item.title = `${sig.name} — drag to reorder`;
 
-      let typeBadge = `<span class="sig-type-pill wire">1b</span>`;
-      if (sig.isAnalog) {
-        typeBadge = `<span class="sig-type-pill" style="background:rgba(16,185,129,0.18);color:#10b981;border:1px solid rgba(16,185,129,0.35);font-size:9px;padding:1px 4px;">∿ Analog</span>`;
-      } else if (sig.width > 1) {
-        typeBadge = `<span class="sig-type-pill bus">[${sig.width}]</span>`;
-      }
-
+      const kind = sig.isAnalog ? 'real' : sig.width > 1 ? `[${sig.width - 1}:0]` : '';
       item.innerHTML = `
-        <div class="signal-info" title="${sig.name}">
-          <span class="drag-handle" title="Drag to reorder signal">≡</span>
-          ${typeBadge}
-          <span class="sig-name-text">${sig.shortName}</span>
-        </div>
-        <div class="sig-value-text" id="sig-val-${idx}">-</div>
-      `;
+        <span class="drag-handle" aria-hidden="true"></span>
+        <span class="sig-name-text"></span>
+        <span class="sig-width"></span>
+        <span class="sig-value-text" id="sig-val-${idx}">–</span>`;
+      // Name relative to the top scope: "uut.gray" for the design's net, "gray" for the testbench's.
+      const scopeTail = sig.scope.split('.').slice(1).join('.');
+      const bare = sig.shortName.replace(/\s*\[.*\]$/, '');
+      item.querySelector('.sig-name-text').textContent = scopeTail ? `${scopeTail}.${bare}` : bare;
+      item.querySelector('.sig-width').textContent = kind;
 
-      item.addEventListener('mouseenter', () => {
-        this.setHoveredRow(idx);
-        this.render();
-      });
+      item.addEventListener('mouseenter', () => { this.setHoveredRow(idx); this.render(); });
 
-      // Drag and Drop Events for Reordering
       item.addEventListener('dragstart', (e) => {
         item.classList.add('dragging');
         e.dataTransfer.effectAllowed = 'move';
         e.dataTransfer.setData('text/plain', String(idx));
       });
-
       item.addEventListener('dragend', () => {
         item.classList.remove('dragging');
-        const rows = this.signalListContainer.querySelectorAll('.signal-row');
-        rows.forEach(r => r.classList.remove('drop-before', 'drop-after'));
+        this.signalListContainer.querySelectorAll('.signal-row').forEach((r) => r.classList.remove('drop-before', 'drop-after'));
       });
-
       item.addEventListener('dragover', (e) => {
         e.preventDefault();
         e.dataTransfer.dropEffect = 'move';
         const rect = item.getBoundingClientRect();
-        const midY = rect.top + rect.height / 2;
-        if (e.clientY < midY) {
-          item.classList.add('drop-before');
-          item.classList.remove('drop-after');
-        } else {
-          item.classList.add('drop-after');
-          item.classList.remove('drop-before');
-        }
+        const before = e.clientY < rect.top + rect.height / 2;
+        item.classList.toggle('drop-before', before);
+        item.classList.toggle('drop-after', !before);
       });
-
-      item.addEventListener('dragleave', () => {
-        item.classList.remove('drop-before', 'drop-after');
-      });
-
+      item.addEventListener('dragleave', () => item.classList.remove('drop-before', 'drop-after'));
       item.addEventListener('drop', (e) => {
         e.preventDefault();
         const fromIndex = parseInt(e.dataTransfer.getData('text/plain'), 10);
-        const toIndex = idx;
         const rect = item.getBoundingClientRect();
-        const isAfter = (e.clientY >= rect.top + rect.height / 2);
-
-        if (!isNaN(fromIndex) && fromIndex !== toIndex) {
-          this.reorderSignals(fromIndex, toIndex, isAfter);
-        }
+        const isAfter = e.clientY >= rect.top + rect.height / 2;
+        if (!isNaN(fromIndex) && fromIndex !== idx) this.reorderSignals(fromIndex, idx, isAfter);
         item.classList.remove('drop-before', 'drop-after');
       });
 
@@ -582,39 +527,36 @@ class WaveformEngine {
   updateSignalValuesAtCursor() {
     this.visibleSignals.forEach((sig, idx) => {
       const el = document.getElementById(`sig-val-${idx}`);
-      if (el) {
-        const rawVal = this.getValueAtTime(sig, this.cursorTime);
-        const formatted = this.formatValue(rawVal, sig.width, this.radixMode, sig);
-        el.innerText = formatted;
-        
-        let valClass = 'val-low';
-        if (sig.isAnalog) valClass = 'val-high';
-        else if (rawVal === '1') valClass = 'val-high';
-        else if (rawVal === 'x') valClass = 'val-x';
-        else if (rawVal === 'z') valClass = 'val-z';
-        
-        el.className = `sig-value-text ${valClass}`;
-      }
+      if (!el) return;
+      const rawVal = this.getValueAtTime(sig, this.cursorTime);
+      el.textContent = this.formatValue(rawVal, sig.width, this.radixMode, sig);
+      let state = 'val-low';
+      if (rawVal === '1') state = 'val-high';
+      else if (rawVal === 'x' || /x/i.test(String(rawVal))) state = 'val-x';
+      else if (rawVal === 'z' || /z/i.test(String(rawVal))) state = 'val-z';
+      el.className = `sig-value-text ${state}`;
     });
-
     const cursorTimeEl = document.getElementById('cursor-time-display');
-    if (cursorTimeEl) {
-      cursorTimeEl.innerText = `${this.cursorTime} ${this.timeScale}`;
-    }
+    if (cursorTimeEl) cursorTimeEl.textContent = `${this.formatTime(this.cursorTime)} ${this.timeScale}`;
+  }
+
+  formatTime(t) {
+    return String(Math.round(t * 1000) / 1000);
   }
 
   resize() {
-    const totalWidth = Math.max(this.canvasContainer.clientWidth, (this.maxTime - this.minTime + 5) * this.zoom + 120);
-    const totalHeight = Math.max(this.canvasContainer.clientHeight, this.visibleSignals.length * this.rowHeight);
+    const vpW = this.canvasContainer.clientWidth || 0;
+    const totalWidth = Math.max(vpW, (this.maxTime - this.minTime) * this.zoom + 24);
+    const totalHeight = Math.max(this.canvasContainer.clientHeight || 0, this.visibleSignals.length * this.rowHeight);
 
     const dpr = window.devicePixelRatio || 1;
-    this.canvas.width = totalWidth * dpr;
-    this.canvas.height = totalHeight * dpr;
+    this.canvas.width = Math.max(1, totalWidth * dpr);
+    this.canvas.height = Math.max(1, totalHeight * dpr);
     this.canvas.style.width = `${totalWidth}px`;
     this.canvas.style.height = `${totalHeight}px`;
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    this.headerCanvas.width = totalWidth * dpr;
+    this.headerCanvas.width = Math.max(1, totalWidth * dpr);
     this.headerCanvas.height = this.headerHeight * dpr;
     this.headerCanvas.style.width = `${totalWidth}px`;
     this.headerCanvas.style.height = `${this.headerHeight}px`;
@@ -625,44 +567,44 @@ class WaveformEngine {
     if (rawStep <= 0 || !isFinite(rawStep)) return 10;
     const exponent = Math.pow(10, Math.floor(Math.log10(rawStep)));
     const fraction = rawStep / exponent;
-    let niceFraction;
-    if (fraction < 1.5) niceFraction = 1;
-    else if (fraction < 3) niceFraction = 2;
-    else if (fraction < 7) niceFraction = 5;
-    else niceFraction = 10;
-    const result = niceFraction * exponent;
-    return parseFloat(result.toPrecision(6));
+    const nice = fraction < 1.5 ? 1 : fraction < 3 ? 2 : fraction < 7 ? 5 : 10;
+    return parseFloat((nice * exponent).toPrecision(6));
   }
 
   renderTimeline() {
     const ctx = this.headerCtx;
-    const width = parseFloat(this.headerCanvas.style.width) || this.headerCanvas.width;
+    const th = this.theme;
+    const width = parseFloat(this.headerCanvas.style.width) || 0;
     const height = this.headerHeight;
 
     ctx.clearRect(0, 0, width, height);
-
-    ctx.fillStyle = '#0e1526';
+    ctx.fillStyle = th.header;
     ctx.fillRect(0, 0, width, height);
 
-    const minPixelStep = 70;
-    const timeStep = this.calculateNiceStep(minPixelStep / this.zoom);
+    const timeStep = this.calculateNiceStep(80 / this.zoom);
+    ctx.strokeStyle = th.grid;
+    ctx.lineWidth = 1;
+    ctx.fillStyle = th.muted;
+    ctx.font = `12px ${th.mono}`;
+    ctx.textBaseline = 'alphabetic';
 
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '10px "JetBrains Mono", monospace';
-    ctx.textAlign = 'center';
-
-    const maxT = Math.max(this.maxTime, width / this.zoom);
-    for (let t = this.minTime; t <= maxT + timeStep; t += timeStep) {
-      const x = t * this.zoom;
-      if (x > width + 50) break;
+    for (let t = this.minTime; t <= this.maxTime + 1e-9; t += timeStep) {
+      const x = Math.round(t * this.zoom) + 0.5;
       ctx.beginPath();
       ctx.moveTo(x, height - 6);
       ctx.lineTo(x, height);
       ctx.stroke();
+      const label = `${this.formatTime(t)} ${this.timeScale}`;
+      ctx.textAlign = t === this.minTime ? 'left' : 'center';
+      if (x + ctx.measureText(label).width / 2 > width) ctx.textAlign = 'right';
+      ctx.fillText(label, t === this.minTime ? x + 4 : x, height - 10);
+    }
 
-      const roundedT = Math.round(t * 1000) / 1000;
-      ctx.fillText(`${roundedT} ${this.timeScale}`, x, height - 10);
+    // Cursor flag
+    if (this.signals.length) {
+      const cx = Math.round(this.cursorTime * this.zoom) + 0.5;
+      ctx.fillStyle = th.cursor;
+      ctx.fillRect(cx - 0.5, 0, 1, height);
     }
   }
 
@@ -670,221 +612,161 @@ class WaveformEngine {
     this.renderTimeline();
 
     const ctx = this.ctx;
-    const width = parseFloat(this.canvas.style.width) || this.canvas.width;
-    const height = parseFloat(this.canvas.style.height) || this.canvas.height;
+    const th = this.theme;
+    const width = parseFloat(this.canvas.style.width) || 0;
+    const height = parseFloat(this.canvas.style.height) || 0;
 
     ctx.clearRect(0, 0, width, height);
-
-    ctx.fillStyle = '#080c14';
+    ctx.fillStyle = th.bg;
     ctx.fillRect(0, 0, width, height);
 
-    const timeStep = this.calculateNiceStep(70 / this.zoom);
-
-    // Grid vertical lines (crisp and high-contrast)
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
+    // Vertical time grid
+    const timeStep = this.calculateNiceStep(80 / this.zoom);
+    ctx.strokeStyle = th.grid;
     ctx.lineWidth = 1;
-    const maxT = Math.max(this.maxTime, width / this.zoom);
-    for (let t = this.minTime; t <= maxT + timeStep; t += timeStep) {
-      const x = t * this.zoom;
-      if (x > width + 50) break;
+    for (let t = this.minTime; t <= this.maxTime + 1e-9; t += timeStep) {
+      const x = Math.round(t * this.zoom) + 0.5;
       ctx.beginPath();
       ctx.moveTo(x, 0);
       ctx.lineTo(x, height);
       ctx.stroke();
     }
 
-    // Render each signal trace
     this.visibleSignals.forEach((sig, idx) => {
       const yBase = idx * this.rowHeight;
-
-      // Row background hover highlight
       if (idx === this.hoveredSignalIndex) {
-        ctx.fillStyle = 'rgba(56, 189, 248, 0.06)';
+        ctx.fillStyle = th.hover;
         ctx.fillRect(0, yBase, width, this.rowHeight);
       }
-
-      // Row separator line
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+      ctx.strokeStyle = th.rule;
       ctx.beginPath();
-      ctx.moveTo(0, yBase + this.rowHeight);
-      ctx.lineTo(width, yBase + this.rowHeight);
+      ctx.moveTo(0, yBase + this.rowHeight - 0.5);
+      ctx.lineTo(width, yBase + this.rowHeight - 0.5);
       ctx.stroke();
 
-      if (sig.isAnalog) {
-        this.renderAnalogWave(ctx, sig, yBase, width);
-      } else if (sig.width === 1) {
-        this.renderSingleBitWave(ctx, sig, yBase, width);
-      } else {
-        this.renderBusWave(ctx, sig, yBase, width);
-      }
+      if (sig.isAnalog) this.renderAnalogWave(ctx, sig, yBase, width);
+      else if (sig.width === 1) this.renderSingleBitWave(ctx, sig, yBase);
+      else this.renderBusWave(ctx, sig, yBase);
     });
 
-    // Render Cursor Line
-    const cursorX = this.cursorTime * this.zoom;
-    ctx.strokeStyle = '#f43f5e';
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash([4, 4]);
-    ctx.beginPath();
-    ctx.moveTo(cursorX, 0);
-    ctx.lineTo(cursorX, height);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    if (this.signals.length) {
+      const cursorX = Math.round(this.cursorTime * this.zoom) + 0.5;
+      ctx.strokeStyle = th.cursor;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cursorX, 0);
+      ctx.lineTo(cursorX, height);
+      ctx.stroke();
+    }
   }
 
-  renderAnalogWave(ctx, sig, yBase, totalWidth = 0) {
-    const topY = yBase + 6;
-    const botY = yBase + this.rowHeight - 6;
-    const heightSpan = botY - topY;
-
+  renderAnalogWave(ctx, sig, yBase, totalWidth) {
+    const th = this.theme;
+    const topY = yBase + 5;
+    const botY = yBase + this.rowHeight - 5;
+    const span = botY - topY;
     const changes = sig.changes.length > 0 ? sig.changes : [{ time: 0, val: 0 }];
-    const endLimit = Math.max(this.maxTime, (totalWidth || 0) / this.zoom);
-
     const minV = sig.minVal !== undefined ? sig.minVal : 0;
     const maxV = sig.maxVal !== undefined ? sig.maxVal : 1;
-    const vRange = (maxV - minV) || 1;
+    const range = (maxV - minV) || 1;
 
-    // Determine theme colors based on signal name
-    const sName = sig.name.toLowerCase();
-    let strokeColor = '#38bdf8'; // Cyan default
-    let fillColorTop = 'rgba(56, 189, 248, 0.25)';
-    let fillColorBot = 'rgba(56, 189, 248, 0.02)';
+    const pts = changes.map((c) => ({
+      x: c.time * this.zoom,
+      y: botY - Math.max(0, Math.min(1, (c.val - minV) / range)) * span
+    }));
+    const endX = this.maxTime * this.zoom;
+    if (pts[pts.length - 1].x < endX) pts.push({ x: endX, y: pts[pts.length - 1].y });
 
-    if (sName.startsWith('i_') || sName.includes('i_ind') || sName.includes('i(') || sName.includes('ic')) {
-      strokeColor = '#10b981'; // Emerald for Current
-      fillColorTop = 'rgba(16, 185, 129, 0.25)';
-      fillColorBot = 'rgba(16, 185, 129, 0.02)';
-    } else if (sName.includes('sw') || sName.includes('gate') || sName.includes('pwm')) {
-      strokeColor = '#f59e0b'; // Amber for Switches
-      fillColorTop = 'rgba(245, 158, 11, 0.25)';
-      fillColorBot = 'rgba(245, 158, 11, 0.02)';
-    }
-
-    // Zero-crossing baseline if in range
-    if (minV < 0 && maxV > 0) {
-      const zeroY = botY - ((0 - minV) / vRange) * heightSpan;
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
-      ctx.lineWidth = 1;
-      ctx.setLineDash([2, 4]);
-      ctx.beginPath();
-      ctx.moveTo(0, zeroY);
-      ctx.lineTo(endLimit * this.zoom, zeroY);
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
-
-    // Calculate (x, y) points
-    const points = [];
-    for (let i = 0; i < changes.length; i++) {
-      const cur = changes[i];
-      const valNum = typeof cur.val === 'number' ? cur.val : (parseFloat(cur.val) || 0);
-      const x = cur.time * this.zoom;
-      const norm = (valNum - minV) / vRange;
-      const y = botY - Math.max(0, Math.min(1, norm)) * heightSpan;
-      points.push({ x, y });
-    }
-
-    if (points.length === 0) return;
-
-    // Extend to endLimit
-    const lastPt = points[points.length - 1];
-    if (lastPt.x < endLimit * this.zoom) {
-      points.push({ x: endLimit * this.zoom, y: lastPt.y });
-    }
-
-    // Draw Filled Area below curve
-    const grad = ctx.createLinearGradient(0, topY, 0, botY);
-    grad.addColorStop(0, fillColorTop);
-    grad.addColorStop(1, fillColorBot);
-
-    ctx.fillStyle = grad;
+    // Flat tint under the line
+    ctx.fillStyle = th.traceFill;
     ctx.beginPath();
-    ctx.moveTo(points[0].x, botY);
-    ctx.lineTo(points[0].x, points[0].y);
-    for (let i = 1; i < points.length; i++) {
-      ctx.lineTo(points[i].x, points[i].y);
-    }
-    ctx.lineTo(points[points.length - 1].x, botY);
+    ctx.moveTo(pts[0].x, botY);
+    pts.forEach((p) => ctx.lineTo(p.x, p.y));
+    ctx.lineTo(pts[pts.length - 1].x, botY);
     ctx.closePath();
     ctx.fill();
 
-    // Draw Smooth Waveform Trace
-    ctx.strokeStyle = strokeColor;
-    ctx.lineWidth = 2.0;
+    ctx.strokeStyle = th.trace;
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.moveTo(points[0].x, points[0].y);
-    for (let i = 1; i < points.length; i++) {
-      ctx.lineTo(points[i].x, points[i].y);
-    }
+    ctx.moveTo(pts[0].x, pts[0].y);
+    pts.forEach((p) => ctx.lineTo(p.x, p.y));
     ctx.stroke();
 
-    // Min / Max range label on the right
-    const labelX = Math.min(width - 45, Math.max(20, (this.maxTime * this.zoom) + 10));
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.4)';
-    ctx.font = '9px "JetBrains Mono", monospace';
-    ctx.textAlign = 'left';
-    ctx.fillText(`${maxV.toFixed(1)}`, labelX, topY + 8);
-    ctx.fillText(`${minV.toFixed(1)}`, labelX, botY - 2);
+    // Range labels at the right end of the trace
+    const labelX = Math.min(totalWidth - 4, endX + 6);
+    ctx.fillStyle = th.muted;
+    ctx.font = `11px ${th.mono}`;
+    ctx.textAlign = labelX < endX + 6 ? 'right' : 'left';
+    ctx.fillText(this.formatValue(maxV, 1, 'dec', sig), labelX, topY + 9);
+    ctx.fillText(this.formatValue(minV, 1, 'dec', sig), labelX, botY - 1);
   }
 
-  renderSingleBitWave(ctx, sig, yBase, totalWidth = 0) {
-    const highY = yBase + 8;
-    const lowY = yBase + this.rowHeight - 8;
-    const midY = (highY + lowY) / 2;
-
-    const changes = sig.changes.length > 0 ? sig.changes : [{ time: 0, val: '0' }];
-    ctx.strokeStyle = '#38bdf8'; // Electric Cyan
-    ctx.lineWidth = 2;
-
-    const endLimit = Math.max(this.maxTime, (totalWidth || 0) / this.zoom);
-    ctx.beginPath();
-    let prevY = lowY;
-    let prevX = 0;
-
-    for (let i = 0; i < changes.length; i++) {
-      const cur = changes[i];
-      const nextTime = (i + 1 < changes.length) ? changes[i + 1].time : endLimit;
-      const startX = cur.time * this.zoom;
-      const endX = Math.max(startX, nextTime * this.zoom);
-
-      let curY = lowY;
-      if (cur.val === '1' || cur.val === 'h') curY = highY;
-      else if (cur.val === '0' || cur.val === 'l') curY = lowY;
-      else curY = midY;
-
-      if (i === 0) {
-        if (startX > 0) {
-          ctx.moveTo(0, curY);
-          ctx.lineTo(startX, curY);
-        } else {
-          ctx.moveTo(startX, curY);
-        }
-      } else {
-        ctx.lineTo(startX, prevY);
-        ctx.lineTo(startX, curY);
-      }
-
-      ctx.lineTo(endX, curY);
-      prevY = curY;
-      prevX = endX;
-    }
-    ctx.stroke();
-  }
-
-  renderBusWave(ctx, sig, yBase, totalWidth = 0) {
-    const topY = yBase + 7;
-    const botY = yBase + this.rowHeight - 7;
-    const midY = (topY + botY) / 2;
-
+  renderSingleBitWave(ctx, sig, yBase) {
+    const th = this.theme;
+    const highY = yBase + 7.5;
+    const lowY = yBase + this.rowHeight - 7.5;
+    const midY = Math.round((highY + lowY) / 2) + 0.5;
     const changes = sig.changes.length > 0 ? sig.changes : [{ time: 0, val: 'x' }];
-    const endLimit = Math.max(this.maxTime, (totalWidth || 0) / this.zoom);
+    const endLimit = this.maxTime;
+
+    ctx.lineWidth = 1.5;
+    let prevY = null;
+    for (let i = 0; i < changes.length; i++) {
+      const cur = changes[i];
+      const nextTime = i + 1 < changes.length ? changes[i + 1].time : endLimit;
+      const startX = Math.round(cur.time * this.zoom) + 0.5;
+      const endX = Math.max(startX, Math.round(nextTime * this.zoom) + 0.5);
+      const v = cur.val;
+      const isHigh = v === '1' || v === 'h';
+      const isLow = v === '0' || v === 'l';
+      const y = isHigh ? highY : isLow ? lowY : midY;
+      const colour = isHigh || isLow ? th.trace : v === 'z' ? th.highZ : th.unknown;
+
+      ctx.strokeStyle = colour;
+      ctx.beginPath();
+      if (prevY !== null && prevY !== y) {
+        ctx.moveTo(startX, prevY);
+        ctx.lineTo(startX, y);
+      } else {
+        ctx.moveTo(startX, y);
+      }
+      ctx.lineTo(endX, y);
+      ctx.stroke();
+
+      if (!isHigh && !isLow && endX - startX > 2) {
+        // Unknown or high-impedance: a band, so it reads apart from a level.
+        ctx.fillStyle = colour;
+        ctx.globalAlpha = 0.16;
+        ctx.fillRect(startX, highY, endX - startX, lowY - highY);
+        ctx.globalAlpha = 1;
+      }
+      prevY = y;
+    }
+  }
+
+  renderBusWave(ctx, sig, yBase) {
+    const th = this.theme;
+    const topY = yBase + 6.5;
+    const botY = yBase + this.rowHeight - 6.5;
+    const midY = (topY + botY) / 2;
+    const changes = sig.changes.length > 0 ? sig.changes : [{ time: 0, val: 'x' }];
+    const endLimit = this.maxTime;
+
+    ctx.font = `12px ${th.mono}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
 
     for (let i = 0; i < changes.length; i++) {
       const cur = changes[i];
-      const nextTime = (i + 1 < changes.length) ? changes[i + 1].time : endLimit;
+      const nextTime = i + 1 < changes.length ? changes[i + 1].time : endLimit;
       const startX = cur.time * this.zoom;
       const endX = Math.max(startX, nextTime * this.zoom);
       const segmentWidth = endX - startX;
       const slant = Math.min(4, segmentWidth / 2);
+      const unknown = /x/i.test(String(cur.val));
+      const highZ = !unknown && /z/i.test(String(cur.val));
+      const colour = unknown ? th.unknown : highZ ? th.highZ : th.bus;
 
       ctx.beginPath();
       ctx.moveTo(startX, midY);
@@ -894,23 +776,28 @@ class WaveformEngine {
       ctx.lineTo(endX - slant, botY);
       ctx.lineTo(startX + slant, botY);
       ctx.closePath();
-
-      ctx.fillStyle = (cur.val === 'x' || cur.val === 'z') ? 'rgba(244, 63, 94, 0.25)' : 'rgba(168, 85, 247, 0.18)';
-      ctx.fill();
-
-      ctx.strokeStyle = (cur.val === 'x' || cur.val === 'z') ? '#f43f5e' : '#a855f7';
-      ctx.lineWidth = 1.5;
+      if (unknown || highZ) {
+        ctx.fillStyle = colour;
+        ctx.globalAlpha = 0.16;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      } else {
+        ctx.fillStyle = th.busFill;
+        ctx.fill();
+      }
+      ctx.strokeStyle = colour;
+      ctx.lineWidth = 1;
       ctx.stroke();
 
-      if (segmentWidth > 30) {
-        ctx.fillStyle = '#f8fafc';
-        ctx.font = '10px "JetBrains Mono", monospace';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        const formatted = this.formatValue(cur.val, sig.width, this.radixMode, sig);
-        ctx.fillText(formatted, startX + segmentWidth / 2, midY);
+      // Full value if it fits; else hex without "0x"; else nothing (the cursor column still shows it).
+      let label = this.formatValue(cur.val, sig.width, this.radixMode, sig);
+      if (ctx.measureText(label).width > segmentWidth - 8 && label.startsWith('0x')) label = label.slice(2);
+      if (ctx.measureText(label).width <= segmentWidth - 8) {
+        ctx.fillStyle = unknown || highZ ? colour : th.text;
+        ctx.fillText(label, startX + segmentWidth / 2, midY + 0.5);
       }
     }
+    ctx.textBaseline = 'alphabetic';
   }
 
   exportImage() {
@@ -920,16 +807,12 @@ class WaveformEngine {
       const width = parseFloat(this.canvas.style.width) || this.canvas.width;
       const height = parseFloat(this.canvas.style.height) || this.canvas.height;
       const headerH = this.headerHeight;
-
       exportCanvas.width = width * dpr;
       exportCanvas.height = (height + headerH) * dpr;
       const expCtx = exportCanvas.getContext('2d');
       expCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-      // Draw header then body
       expCtx.drawImage(this.headerCanvas, 0, 0, width, headerH);
       expCtx.drawImage(this.canvas, 0, headerH, width, height);
-
       const link = document.createElement('a');
       link.download = `waveform_${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '_')}.png`;
       link.href = exportCanvas.toDataURL('image/png');

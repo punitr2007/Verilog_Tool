@@ -22,13 +22,22 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout Repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup GitHub Pages
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # The static site opens the examples from this file; there is no server on Pages.
+      - name: Build the example catalogue
+        run: node scripts/build-examples.mjs
+
+      - name: Set up GitHub Pages
         uses: actions/configure-pages@v4
 
-      - name: Upload Artifact
+      - name: Upload the site
         uses: actions/upload-pages-artifact@v3
         with:
           path: './public'

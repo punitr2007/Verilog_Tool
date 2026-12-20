@@ -1,0 +1,11 @@
+node_modules
+src-tauri
+workspace
+docs
+.git
+.github
+.taste-skill
+.sim_runtime
+*.vcd
+*.png
+*.svg

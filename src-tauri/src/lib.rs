@@ -21,6 +21,7 @@ pub struct HdlFileInfo {
     pub is_testbench: bool,
     pub lang: String,
     pub size: usize,
+    pub content: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -106,9 +107,10 @@ fn load_project(
     let p = Path::new(&target_dir);
 
     if !p.exists() {
+        let error = Some(format!("Directory not found: {}", p.display()));
         return LoadProjectResult {
             success: false,
-            dir_path: target_dir,
+            dir_path: target_dir.clone(),
             design: String::new(),
             testbench: String::new(),
             files: vec![],
@@ -116,7 +118,7 @@ fn load_project(
             active_testbench_file: String::new(),
             lang,
             has_vcd: false,
-            error: Some(format!("Directory not found: {}", p.display())),
+            error,
         };
     }
 
@@ -148,6 +150,7 @@ fn load_project(
                             is_testbench: is_tb,
                             lang: if is_vhd { "vhdl".to_string() } else { "verilog".to_string() },
                             size: content.len(),
+                            content: content.clone(),
                         });
                         all_file_contents.insert(name, content);
                     }
@@ -424,34 +427,49 @@ fn run_simulation(
             }
         }
 
-        let mut other_vhd_files = Vec::new();
-        if let Ok(entries) = fs::read_dir(&sim_dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
-                    let ext_lower = ext.to_lowercase();
-                    if (ext_lower == "vhd" || ext_lower == "vhdl") && p != design_file && p != tb_file {
-                        other_vhd_files.push(format!("\"{}\"", p.display()));
+        let valid_entity = top_entity.chars().next().map_or(false, |c| c.is_ascii_alphabetic())
+            && top_entity.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !valid_entity {
+            return SimulationResult {
+                success: false,
+                stage: "setup".to_string(),
+                stdout: String::new(),
+                stderr: format!("Unusable top entity name: {}", top_entity),
+                vcd_content: String::new(),
+                has_vcd: false,
+                execution_time_ms: start_time.elapsed().as_millis() as u64,
+            };
+        }
+
+        // Analyse, elaborate, run: GHDL is called directly with argument lists (no shell),
+        // stopping at the first step that fails.
+        let vcd_arg = format!("--vcd={}", default_vcd_file.display());
+        let steps: Vec<Vec<std::ffi::OsString>> = vec![
+            vec!["-a".into(), "--std=08".into(), design_file.clone().into_os_string(), tb_file.clone().into_os_string()],
+            vec!["-e".into(), "--std=08".into(), top_entity.clone().into()],
+            vec!["-r".into(), "--std=08".into(), top_entity.clone().into(), vcd_arg.into(), "--stop-time=1000ns".into()],
+        ];
+        let mut output: std::io::Result<std::process::Output> =
+            Err(std::io::Error::new(std::io::ErrorKind::Other, "GHDL did not run"));
+        let mut all_stdout = String::new();
+        let mut all_stderr = String::new();
+        for args in steps {
+            match Command::new("ghdl").args(&args).current_dir(&sim_dir).env("PATH", &env_path).output() {
+                Ok(out) => {
+                    all_stdout.push_str(&String::from_utf8_lossy(&out.stdout));
+                    all_stderr.push_str(&String::from_utf8_lossy(&out.stderr));
+                    let ok = out.status.success();
+                    output = Ok(out);
+                    if !ok {
+                        break;
                     }
+                }
+                Err(e) => {
+                    output = Err(e);
+                    break;
                 }
             }
         }
-
-        let ghdl_cmd = format!(
-            "ghdl -a --std=08 \"{}\" \"{}\" && ghdl -e --std=08 {} && ghdl -r --std=08 {} --vcd=\"{}\" --stop-time=1000ns",
-            design_file.display(),
-            tb_file.display(),
-            top_entity,
-            top_entity,
-            default_vcd_file.display()
-        );
-
-        let output = Command::new("sh")
-            .arg("-c")
-            .arg(&ghdl_cmd)
-            .current_dir(&sim_dir)
-            .env("PATH", &env_path)
-            .output();
 
         let execution_time_ms = start_time.elapsed().as_millis() as u64;
         let found_vcd = find_vcd_file(&sim_dir, &testbench);
@@ -463,13 +481,13 @@ fn run_simulation(
 
         match output {
             Ok(out) => {
-                let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-                let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+                let stdout = all_stdout;
+                let stderr = all_stderr;
                 let success = out.status.success() || has_vcd;
 
                 SimulationResult {
                     success,
-                    stage: if success { "simulation".to_string() } else { "ghdl_compilation".to_string() },
+                    stage: if success { "simulation".to_string() } else { "compile".to_string() },
                     stdout,
                     stderr,
                     vcd_content,
