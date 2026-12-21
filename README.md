@@ -71,7 +71,7 @@ docker build -t hdl-eda-studio-server .
 docker run -p 8080:8080 -e ALLOWED_ORIGINS=https://<your-user>.github.io hdl-eda-studio-server
 ```
 
-`fly.toml` deploys the same image to Fly.io (`fly launch --copy-config --no-deploy && fly deploy`). In public mode
+`fly.toml` deploys the same image to Fly.io (`fly apps create <name>`, set `app` in the file, then `fly deploy --ha=false`). In public mode
 the server:
 
 - offers only `GET /api/health` and `POST /api/simulate`; opening, saving and GTKWave are off;

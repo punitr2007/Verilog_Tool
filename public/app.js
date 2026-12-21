@@ -292,7 +292,9 @@ function openProject({ id, title, sub, source, diskPath, files }, { run = false,
   markCurrentInCatalogue();
   showActiveFiles();
   resetResults();
+  const opened = state.project;
   updateEngineChip().then(() => {
+    if (state.project !== opened) return;
     if (!d || !tb) {
       setFinding(!tb ? 'This folder has no testbench. Name one *_tb.v, tb_*.v or testbench.sv.' : 'No design file found for this testbench.', 'error');
       return;
@@ -426,7 +428,11 @@ async function updateEngineChip() {
   const chip = $('engine-chip');
   const label = $('engine-label');
   if (!p) return null;
+  if (p.lang === 'vhdl' && engines.server && engines.server.lazy && !engines.server.health) {
+    setFinding('Connecting to the simulation server…', 'busy');
+  }
   const engine = await engines.pick(p.lang);
+  if (state.project !== p) return null; // another folder was opened while waiting
   const langName = p.lang === 'vhdl' ? 'VHDL' : 'Verilog';
   chip.classList.toggle('ok', Boolean(engine));
   chip.classList.toggle('none', !engine);
@@ -465,10 +471,13 @@ async function runSimulation() {
   if (!p.design || !p.testbench) { setFinding('Pick a design and a testbench in the explorer first.', 'error'); return; }
 
   const engine = await updateEngineChip();
+  if (state.project !== p || state.running) return;
   if (!engine) {
     setFinding(
       p.lang === 'vhdl'
-        ? 'VHDL needs GHDL, which does not run in the browser. Connect a simulation server, run this project locally with npm start, or use the desktop app.'
+        ? engines.server && engines.server.lazy && !engines.server.health
+          ? 'The simulation server that runs VHDL did not answer. Press Run to try again.'
+          : 'VHDL needs GHDL, which does not run in the browser. Connect a simulation server, run this project locally with npm start, or use the desktop app.'
         : 'No engine can run Verilog here.',
       'error');
     setFindingActions([{ label: 'Settings', onClick: openSettings }]);
@@ -1021,7 +1030,7 @@ function openSettings() {
   form.elements.theme.value = safeGet(THEME_KEY) || 'system';
   const out = $('server-test-result');
   out.className = 'field-help';
-  out.textContent = engines.server
+  out.textContent = engines.server && engines.server.health
     ? `Connected now: ${engines.server.label} (${engines.server.tool}).`
     : 'Needed for VHDL on the hosted site. Your design files are sent to this server when you run.';
   $('settings-dialog').showModal();

@@ -1,7 +1,8 @@
 # Fly.io config for the optional simulation server (VHDL and native Icarus).
-# Deploy with your own Fly account:  fly launch --copy-config --no-deploy && fly deploy
+# Created with: fly apps create hdl-eda-studio-sim --org personal
+# Redeploy with: fly deploy --ha=false   (one machine; it stops when idle)
 app = "hdl-eda-studio-sim"
-primary_region = "bom"
+primary_region = "sin"
 
 [build]
 

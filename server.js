@@ -107,7 +107,8 @@ const hits = new Map();
 function rateLimit(req, res, next) {
   if (!PUBLIC_MODE) return next();
   const now = Date.now();
-  const key = req.ip;
+  // Behind Fly's proxy req.ip is the proxy; Fly sets this header itself, so clients cannot forge it there.
+  const key = (process.env.FLY_APP_NAME && req.get('Fly-Client-IP')) || req.ip;
   const entry = hits.get(key) || { start: now, n: 0 };
   if (now - entry.start > 60000) { entry.start = now; entry.n = 0; }
   entry.n += 1;

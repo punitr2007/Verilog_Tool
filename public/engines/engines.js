@@ -121,10 +121,10 @@ class ServerEngine {
     this.tool = '';
   }
   url(p) { return `${this.baseUrl}/${p}`; }
-  async probe() {
+  async probe(timeoutMs = 2500) {
     try {
       const ctl = new AbortController();
-      const t = setTimeout(() => ctl.abort(), 2500);
+      const t = setTimeout(() => ctl.abort(), timeoutMs);
       const r = await fetch(this.url('api/health'), { signal: ctl.signal });
       clearTimeout(t);
       if (!r.ok) return false;
@@ -136,7 +136,14 @@ class ServerEngine {
       return true;
     } catch (_) { return false; }
   }
-  async available(lang) { return this.langs.includes(lang); }
+  async available(lang) {
+    if (this.lazy && !this.health) {
+      // A stopped cloud machine needs seconds to boot. A failure is retried on the next call.
+      this.probing = this.probing || this.probe(20000).finally(() => { this.probing = null; });
+      await this.probing;
+    }
+    return this.langs.includes(lang);
+  }
   get local() { return this.health && this.health.mode === 'local'; }
   async simulate({ lang, files, design, testbench, targetDir }) {
     const r = await fetch(this.url('api/simulate'), {
@@ -237,7 +244,9 @@ export class Engines {
     }
     if (configured) {
       const remote = new ServerEngine(configured.endsWith('/') ? configured : `${configured}/`, 'Server');
-      if (await remote.probe()) this.server = remote;
+      // Not contacted yet: available() does that, so Verilog-only visits never wake a sleeping server.
+      remote.lazy = true;
+      this.server = remote;
     }
   }
 

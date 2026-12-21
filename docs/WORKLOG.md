@@ -250,14 +250,33 @@ Critique (app-screens §2.7) of the final screenshots:
 6. **No legend is needed.** The only colour codes are level, X and Z.
 7. **Phone:** the explorer folds away, and each view answers its question.
 
-### Release preparation (2026-12-21)
+### Release (2026-12-21)
 
-- `public/engines/engines.js` reads a default simulation server from `<meta name="hdl-default-server">`. A server
-  in `?server=` or in Settings still wins. The tag is not in `index.html` yet: it needs the address of the deployed
-  Fly.io server. Until then the website has no VHDL engine by default.
-- flyctl 0.5.38 was installed in `~/.fly/bin`.
-- Checks repeated on this code: parity 21 passed, 0 failed. On a static copy under `/Verilog_Tool/`, Verilog ran in
-  the browser, a removed `;` was reported on line 10, VHDL showed "needs GHDL", and there were no page errors.
+**Website.** `redesign/web-ide` was fast-forwarded into `main` and pushed (`6f068ec`). The Pages workflow
+succeeded, and the live site at https://punitr2007.github.io/Verilog_Tool/ was opened in headless Chrome: Verilog
+ran in the browser, a removed `;` was reported on line 10, and there were no page errors.
+
+**VHDL server.** App `hdl-eda-studio-sim` in the owner's Fly.io organization (slug `personal`), region `sin` (Mumbai is closed to new machines), one
+machine that stops when idle.
+
+Changes made for it:
+- **`public/index.html`:** `<meta name="hdl-default-server">` holds the server address. A server in `?server=` or
+  in Settings wins over it.
+- **`public/engines/engines.js`:** a remote server is contacted only when something needs it, with up to 20 s for a
+  stopped machine to wake. Before, it was probed on every page load with a 2.5 s limit, so a sleeping server would
+  have left VHDL without an engine. A failed attempt is retried on the next Run.
+- **`public/app.js`:** shows "Connecting to the simulation server…" and, on failure, "did not answer. Press Run to
+  try again". Opening another folder while waiting cancels the pending run.
+- **`server.js`:** the rate limit uses Fly's `Fly-Client-IP` header when running on Fly. Before, all visitors
+  behind Fly's proxy shared one limit of 30 runs per minute.
+
+Checked locally: 31 requests from one client gave 30 accepted and one 429 while another client was still accepted;
+a server that took 5 s to answer was waited for; a Verilog-only visit made 0 requests to it; a dead address gave
+the retry message.
+
+Checked on the deployed server (https://hdl-eda-studio-sim.fly.dev): Icarus 11.0 and GHDL 2.0.0 reported;
+`exp09_jk_flipflop` ran in 27 ms and `05_vhdl_logic_gates` in 60 ms; `/api/project/load?path=/etc` gave 403; only
+the origin `https://punitr2007.github.io` was allowed. From a stopped machine the first answer took 6.1 s.
 
 ## 5. How the work was verified
 
@@ -277,7 +296,6 @@ Critique (app-screens §2.7) of the final screenshots:
 
 Not verified:
 - **The desktop app was not launched (`npm run desktop`).** Only `cargo check` was run; no GUI was available here.
-- **Nothing was pushed or deployed.** GitHub Pages and Fly.io deploys wait for the owner.
 
 ## 6. How to
 
@@ -311,6 +329,9 @@ node ~/.claude/skills/design-taste-frontend/scripts/inspect.mjs --app "http://12
 
 ## 7. Open items and known limits
 
+- **The VHDL server runs strangers' code.** GHDL can read files and call system libraries, so treat everything in that
+  container as readable by visitors. Never add secrets to that Fly app, or other private apps to its organization's
+  network.
 - **VHDL on the website needs a server.** No GHDL WebAssembly build exists. NVC has a recipe in
   `noslacklabs/engine-recipe` but no published files.
 - **The WASM build lacks optional VPI modules.** Only `system.vpi` is linked. `$sqrt`, `$ln` and other
