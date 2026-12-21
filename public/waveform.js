@@ -15,6 +15,7 @@ class WaveformEngine {
     this.signals = [];        // every parsed signal
     this.visibleSignals = []; // signals that pass the filter
     this.filterQuery = '';
+    this.byPath = new Map();
     this.expanded = new Set(); // names of the buses shown bit by bit; kept from run to run
 
     this.timeScale = 'ns';    // display unit chosen by parseVCD
@@ -166,7 +167,20 @@ class WaveformEngine {
     this.updateSignalValuesAtCursor();
   }
 
+  /** Scroll a signal from byPath into view and mark it. */
+  reveal(signal) {
+    const shown = this.signals.find((s) => s === signal) || this.signals.find((s) => s.id === signal.id);
+    if (!shown) return;
+    this.setFilter('');
+    const row = this.visibleSignals.indexOf(shown);
+    this.canvasContainer.scrollTop = row * this.rowHeight - this.canvasContainer.clientHeight / 2;
+    this.signalListContainer.scrollTop = this.canvasContainer.scrollTop;
+    this.setHoveredRow(row);
+    this.render();
+  }
+
   clear() {
+    this.byPath = new Map();
     this.signals = [];
     this.visibleSignals = [];
     this.renderSignalList();
@@ -352,6 +366,9 @@ class WaveformEngine {
         }
       }
     });
+
+    // Every signal by full name, before duplicates are dropped: the schematic looks values up here.
+    this.byPath = new Map(this.signals.map((s) => [`${s.scope}.${s.shortName.replace(/\s*\[[^\]]*\]$/, '')}`, s]));
 
     // Deduplicate nets sharing the same VCD id while preserving clear names
     const seenIds = new Set();

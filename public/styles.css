@@ -560,9 +560,20 @@ li:hover > .row-more, li:focus-within > .row-more { opacity: 1; }
 .log-lines li.empty { width: auto; white-space: normal; font-family: var(--font); color: var(--muted); padding-top: 8px; }
 
 /* Schematic tab */
-.schematic-container { position: absolute; inset: 0 0 28px 0; }
-.schematic-container > svg { width: 100%; height: 100%; } /* not a 16px icon */
-.schematic-note { position: absolute; left: 0; right: 0; bottom: 0; height: 28px; display: flex; align-items: center; padding: 0 12px; font-size: var(--fs-small); color: var(--muted); border-top: 1px solid var(--rule); }
+#schematic-tab { display: flex; flex-direction: column; }
+.schematic-container { flex: 1; min-height: 0; }
+.schematic-container > svg { display: block; width: 100%; height: 100%; touch-action: none; } /* not a 16px icon */
+.schematic-container [data-net], .schematic-container [data-cell] { cursor: pointer; }
+.schematic-container .faded { opacity: 0.18; }
+.schematic-container line.chosen { stroke-width: 2.5; }
+.schematic-container .port-value { font-weight: 600; }
+.schematic-container line, .schematic-container circle { transition: stroke 120ms ease, fill 120ms ease, opacity 120ms ease; }
+.schematic-note { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; min-height: 30px; padding: 2px 12px; font-size: var(--fs-small); color: var(--muted); border-top: 1px solid var(--rule); }
+#schematic-path { display: flex; }
+#schematic-path button + button::before { content: "/"; margin-right: 6px; color: var(--muted); font-weight: 400; }
+#schematic-path button:disabled { color: var(--text); }
+.schematic-find { width: 130px; }
+.icon-btn:disabled, select:disabled, .input:disabled { opacity: 0.5; }
 
 /* Console tab */
 #console-tab { display: flex; flex-direction: column; }

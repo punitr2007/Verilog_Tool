@@ -24,8 +24,15 @@ a language here, the IDE says so.
   Ctrl + wheel; drag signals to reorder; filter by name; export PNG or download the VCD.
 - **Output linked to time:** click a line the testbench printed (`$monitor`, `$display`) and the waveform cursor
   moves to that simulation time; move the cursor and the matching line is highlighted.
-- **Synthesized RTL schematic** for Verilog: Yosys turns the design into a netlist in your browser and netlistsvg draws
-  it. Export as SVG or PNG. The first use downloads about 12 MB. VHDL gets a quick sketch from the source text instead.
+- **Synthesized RTL schematic** for Verilog, made by Yosys in your browser:
+  - four views: as written, simplified, gates, and flattened;
+  - double-click a submodule to open it; the path at the bottom leads back;
+  - wires show their value at the waveform's cursor (green is 1), and the arrows step to the next change;
+  - click a wire or part to highlight it, trace what decides it or what it affects, jump to its source line, or
+    show it in the waveform. Find jumps to a name;
+  - export as SVG or PNG.
+
+  The first use downloads about 12 MB. VHDL gets a quick sketch from the source text instead.
 - **Your own projects:** New project starts with a working design and testbench. Add, rename and delete files. Modules
   in other files are found and compiled automatically. Projects are kept in the browser.
 - **Share links:** "Copy share link" (⋯ menu) packs the whole project into the address. No account, nothing stored on
@@ -76,7 +83,7 @@ docker build -t hdl-eda-studio-server .
 docker run -p 8080:8080 -e ALLOWED_ORIGINS=https://<your-user>.github.io hdl-eda-studio-server
 ```
 
-`fly.toml` deploys the same image to Fly.io (`fly apps create <name>`, set `app` in the file, then `fly deploy --ha=false`). In public mode
+In public mode
 the server:
 
 - offers only `GET /api/health` and `POST /api/simulate`; opening, saving and GTKWave are off;
@@ -94,7 +101,8 @@ public/                  the IDE (static; this is what GitHub Pages serves)
   vendor/iverilog/       Icarus Verilog for the browser (GPL-2.0, see SOURCE.md)
   vendor/nvc/            NVC, the VHDL simulator, for the browser (GPL-3.0, see SOURCE.md)
   waveform.js            VCD parser and waveform canvas
-  schematic.js           schematic view: quick sketch and synthesized netlist (SVG)
+  schematic.js           schematic drawing (SVG): quick sketch and synthesized netlist
+  schematic-view.js      schematic tab: views, submodules, tracing, values, links
 server.js                local server and public simulation server
 lib/examples.js          builds the example catalogue from workspace/
 scripts/                 build-examples.mjs and the tests (`npm test`)

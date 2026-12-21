@@ -328,6 +328,38 @@ GHDL; both starter templates; `cargo check`; design inspector 0 FAIL, 0 WARN in 
 - **Fixed on the way:** a bus with the value 1 was coloured like a single high bit; the end of long output lines was cut off;
   buses not declared as `[n-1:0]` showed the wrong range; the signal names jumped to the top after reordering.
 
+### An interactive schematic (2026-12-21)
+
+The owner asked for the ideas of VeriView, Naja-schematic, the ROHD Schematic Viewer and Vajra. All four exist; no code
+was taken from them. New: `public/engines/netlist.js` (what the netlist says; no drawing), `public/schematic-view.js` (the
+tab), and tagged shapes in `schematic.js`.
+
+| Recommendation | Done |
+| --- | --- |
+| Hierarchy | Double-click opens a submodule, a path leads back; the "Flattened" view opens all in place |
+| Highlighting and cones | Click a wire or part; "Trace back" and "Trace forward" stop at registers and ports |
+| Links | Part or wire to source line (Yosys `src`), wire to waveform row |
+| Several views | As written, Simplified, Gates, Flattened |
+| Symbols | Gates, multiplexers, adders and comparisons as symbols; flip-flops with a clock mark; plain names instead of `$adff` |
+| Values | Wires coloured and ports labelled at the waveform's cursor; arrows step from change to change |
+| Conventions | Inputs left, outputs right, junction dots, thicker buses, widths on ports, both themes |
+
+Not done: revealing logic port by port (tracing covers it for designs of this size), a separate design tree (Find lists
+every name), symbols from Liberty files (there is no cell library in this flow), and canvas drawing (SVG is limited to
+600 parts per module; the largest example has 225).
+
+- **Values.** Named wires come from the simulation. Others are calculated from their gate, never guessed: registers and
+  unknown parts have no value. All calculated values of named wires were compared with Icarus for the 21 examples in the
+  four views: 37,602 comparisons, 0 differences. After an edit the values disappear until the next run.
+- **A bug in netlistsvg 1.0.2 is patched when it loads.** If a bundle of wires begins with another part's bundle, the
+  remaining wires were left out of the drawing. On 400 random netlists 157 drawings lacked wires before the one-line fix and
+  none after it. The release of this morning had the bug; its "360 of 360 pins" check could not see it.
+- `1'bz` could not be drawn at all; Yosys' `tribuf` pass now makes tri-state buffers of it.
+- "Go to line" shows a helper file without making it the design under test.
+- One-finger panning works on phones.
+
+**VHDL schematics** are still sketches. `vhd2vl` (VHDL to Verilog, GPL-2.0) is a candidate; it was not tried.
+
 ## 5. How the work was verified
 
 | Check | Command or method | Result |
@@ -379,8 +411,6 @@ node ~/.claude/skills/design-taste-frontend/scripts/inspect.mjs --app "http://12
 
 ## 7. Open items and known limits
 
-- **The Fly.io app `hdl-eda-studio-sim` is no longer used** by the website and can be deleted. If it or another public
-  server is kept: it runs strangers' code, so never add secrets to it or private apps to its organization's network.
 - **Schematics for VHDL are still sketches.** Yosys reads VHDL only with a GHDL plugin that has no browser build.
 - **Your projects live in one browser.** Clearing its data deletes them. A share link or "Download source files" is the backup.
 - **Desktop releases are not set up.** Phase 7 of the plan (a `tauri-action` workflow on `v*` tags) is not started.

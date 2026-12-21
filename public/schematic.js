@@ -35,6 +35,9 @@ class RTLSchematicEngine {
       bg: v('--sch-bg', '#131217'),
       grid: v('--sch-grid', 'rgba(255,255,255,0.06)'),
       wire: v('--sch-wire', '#b4b4b8'),
+      high: v('--wave-trace', '#46c28a'),
+      unknown: v('--wave-x', '#e5566f'),
+      highZ: v('--wave-z', '#d9a441'),
       port: v('--sch-port', '#46c28a'),
       portFill: v('--sch-port-fill', '#212023'),
       gateFill: v('--sch-gate-fill', '#26252a'),
@@ -49,50 +52,134 @@ class RTLSchematicEngine {
   applyTheme() {
     this.readPalette();
     this.init();
-    const netlist = this.lastNetlistSvg;
     if (this.lastCode !== null) this.render(this.lastCode, this.lastLang);
-    if (netlist) this.showNetlist(netlist);
   }
 
   /**
-   * Show a synthesized netlist drawn by netlistsvg, in the theme's colours. The SVG carries names from
+   * Show one module of a netlist, drawn by netlistsvg, in the theme's colours. The SVG carries names from
    * the user's code (maybe from a shared link), so only known shapes and attributes are copied.
+   * Shapes are tagged with what they stand for: data-net="5,6" (wires, ports) or data-cell="name".
+   * @param {{ports: object, cells: object}} model  see engines/netlist.js
+   * @param {(cell: object, name: string) => string} labelOf      text for parts without a symbol of their own
    */
-  showNetlist(svgText) {
+  showNetlist(svgText, model, name, labelOf) {
     const doc = new DOMParser().parseFromString(svgText, 'image/svg+xml');
     const root = doc.documentElement;
     if (root.localName !== 'svg') throw new Error('The netlist drawing could not be read.');
-    const copy = (from, to) => {
+    const make = (tag, attributes) => {
+      const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+      for (const [k, v] of Object.entries(attributes)) el.setAttribute(k, v);
+      return el;
+    };
+    const text = (content, x, y, anchor, extra = {}) => {
+      const el = make('text', { x, y, fill: this.c.text, stroke: 'none', 'font-size': 10, 'font-family': this.c.mono, 'text-anchor': anchor, ...extra });
+      el.textContent = content;
+      return el;
+    };
+    const copy = (from, to, cell, name) => {
       for (const el of from.children) {
         if (!/^(g|path|line|rect|circle|text)$/.test(el.localName)) continue;
-        const out = document.createElementNS('http://www.w3.org/2000/svg', el.localName);
+        const cls = el.getAttribute('class') || '';
+        if (el.localName === 'text') {
+          const own = cell && /nodelabel/.test(cls);
+          const clock = cell && /^(CLK|C)$/.test(el.textContent) && /dff/i.test(cell.type);
+          if (clock) to.appendChild(make('path', { d: 'M3,-4 L9,0 L3,4' }));
+          to.appendChild(text(own ? labelOf(cell, name) : el.textContent, el.getAttribute('x') || 0, el.getAttribute('y') || 0, /nodelabel/.test(cls) ? 'middle' : /inputPortLabel/.test(cls) ? 'end' : 'start'));
+          continue;
+        }
+        const out = make(el.localName, {});
         for (const a of ['transform', 'd', 'x', 'y', 'x1', 'x2', 'y1', 'y2', 'cx', 'cy', 'r', 'width', 'height']) {
           if (el.hasAttribute(a)) out.setAttribute(a, el.getAttribute(a));
         }
-        const cls = el.getAttribute('class') || '';
         if (/splitjoinBody/.test(cls) || /fill:\s*#000/.test(el.getAttribute('style') || '')) out.setAttribute('fill', this.c.wire);
-        if (el.localName === 'text') {
-          out.textContent = el.textContent.replace(/^\$/, ''); // "$adff" is Yosys' spelling of ADFF
-          out.setAttribute('fill', this.c.text);
-          out.setAttribute('stroke', 'none');
-          out.setAttribute('font-size', '10');
-          out.setAttribute('font-family', this.c.mono);
-          out.setAttribute('text-anchor', /nodelabel/.test(cls) ? 'middle' : /inputPortLabel/.test(cls) ? 'end' : 'start');
+        const net = cls.match(/(?:^|\s)net_(\S+)/);
+        if (net) {
+          out.dataset.net = net[1];
+          if (net[1].includes(',')) out.setAttribute('stroke-width', '2'); // buses are thicker
         }
-        copy(el, out);
+        const id = el.localName === 'g' && (el.getAttribute('id') || '').startsWith('cell_') ? el.getAttribute('id').slice(5) : null;
+        const kind = el.getAttribute('s:type');
+        let inner = cell;
+        let innerName = name;
+        if (id !== null) {
+          const port = /^(input|output)Ext$/.test(kind) && model.ports[id];
+          if (port) {
+            out.dataset.net = port.bits.join(',');
+            out.dataset.port = id;
+          } else if (/^(split|join)$/.test(kind)) out.dataset.net = id.replace(/^\$(split|join)\$,?|,$/g, '');
+          else if (model.cells[id]) { out.dataset.cell = id; inner = model.cells[id]; innerName = id; }
+          else out.dataset.constant = '';
+        }
+        copy(el, out, inner, innerName);
+        if (out.dataset.port) {
+          const bits = model.ports[id].bits.length;
+          if (bits > 1) out.querySelector('text').textContent += `[${bits - 1}:0]`;
+          out.appendChild(text('', 15, 32, 'middle', { class: 'port-value' }));
+        }
+        if (id !== null && model.cells[id]) { // a body to click, so thin outlines are not the only target
+          const w = Number(el.getAttribute('s:width')) || 30;
+          const h = Math.max(Number(el.getAttribute('s:height')) || 25, ...[...out.querySelectorAll('rect')].map((r) => Number(r.getAttribute('height'))));
+          out.prepend(make('rect', { width: w, height: h, fill: 'transparent', stroke: 'none' }));
+        }
         to.appendChild(out);
       }
     };
-    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    g.setAttribute('stroke', this.c.wire);
-    g.setAttribute('fill', 'none');
-    copy(root, g);
+    const g = make('g', { stroke: this.c.wire, fill: 'none' });
+    copy(root, g, null);
     this.wireLayer.replaceChildren(g);
+    // Wide invisible copies of the wires, to make them easy to hit. In their own layer, so exports leave them out.
     this.gateLayer.replaceChildren();
     this.portLayer.replaceChildren();
+    this.hitLayer.replaceChildren(...[...g.querySelectorAll('line[data-net]')].map((line) => {
+      const hit = line.cloneNode();
+      hit.setAttribute('stroke', 'transparent');
+      hit.setAttribute('stroke-width', '9');
+      return hit;
+    }));
     this.circuitBounds = { width: parseFloat(root.getAttribute('width')), height: parseFloat(root.getAttribute('height')), minX: 0, minY: 0 };
-    this.lastNetlistSvg = svgText;
+    this.currentNetlist = { moduleName: name };
     this.zoomFit();
+    if (this.zoom < 0.3) this.centre(g.querySelector('[data-port]')); // whole, it would be a speck: start readable, at an input
+  }
+
+  /** Bring a shape to the middle, at a readable size. */
+  centre(el) {
+    if (!el) return;
+    if (this.zoom < 0.5) this.setZoom(0.8);
+    const box = this.container.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    this.panX += box.x + box.width / 2 - (r.x + r.width / 2);
+    this.panY += box.y + box.height / 2 - (r.y + r.height / 2);
+    this.applyTransform();
+  }
+
+  /** Shapes of the netlist with the bits or the cell they stand for. */
+  shapes() {
+    return [...this.wireLayer.querySelectorAll('[data-net], [data-cell], [data-constant]')].map((el) => ({
+      el, cell: el.dataset.cell, bits: el.dataset.net ? el.dataset.net.split(',').map((b) => (/^\d+$/.test(b) ? Number(b) : b)) : []
+    }));
+  }
+
+  /** Make some wires and parts stand out and fade the rest; null shows everything alike. */
+  highlight(chosen) {
+    for (const { el, cell, bits } of this.shapes()) {
+      const on = chosen && (cell !== undefined ? chosen.cells.has(cell) : bits.some((b) => chosen.bits.has(b)));
+      el.classList.toggle('chosen', Boolean(on));
+      el.classList.toggle('faded', Boolean(chosen) && !on);
+    }
+  }
+
+  /** Colour one-bit wires by value and write port values; null shows no values. read(bit) -> '0' | '1' | 'x' | 'z' | null */
+  showValues(read, format) {
+    const colour = { 1: this.c.high, x: this.c.unknown, z: this.c.highZ };
+    for (const { el, bits } of this.shapes()) {
+      if (el.dataset.port) el.querySelector('.port-value').textContent = read ? format(bits.map(read)) : '';
+      else if (el.localName !== 'g') {
+        const c = (read && bits.length === 1 && colour[read(bits[0])]) || null;
+        el.style.stroke = c || '';
+        if (el.localName === 'circle') el.style.fill = c || '';
+      }
+    }
   }
 
   init() {
@@ -143,34 +230,39 @@ class RTLSchematicEngine {
     this.portLayer = document.createElementNS('http://www.w3.org/2000/svg', 'g');
     this.viewportGroup.appendChild(this.portLayer);
 
+    this.hitLayer = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    this.viewportGroup.appendChild(this.hitLayer);
+
     this.container.appendChild(this.svg);
     this.setupInteractions();
   }
 
   setupInteractions() {
-    this.svg.addEventListener('mousedown', (e) => {
-      if (e.button === 0) {
-        this.isDragging = true;
-        this.dragStartX = e.clientX - this.panX;
-        this.dragStartY = e.clientY - this.panY;
-        this.svg.style.cursor = 'grabbing';
-      }
+    // Drag to pan, with a mouse or one finger. A press that hardly moves is a click on what is under it.
+    let start = null;
+    let moved = false;
+    this.svg.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      start = { x: e.clientX, y: e.clientY, panX: this.panX, panY: this.panY };
+      moved = false;
     });
-
-    window.addEventListener('mousemove', (e) => {
-      if (this.isDragging) {
-        this.panX = e.clientX - this.dragStartX;
-        this.panY = e.clientY - this.dragStartY;
-        this.applyTransform();
-      }
+    this.svg.addEventListener('pointermove', (e) => {
+      if (!start || (!moved && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 4)) return;
+      if (!moved) { moved = true; this.svg.setPointerCapture(e.pointerId); this.svg.style.cursor = 'grabbing'; }
+      this.panX = start.panX + e.clientX - start.x;
+      this.panY = start.panY + e.clientY - start.y;
+      this.applyTransform();
     });
-
-    window.addEventListener('mouseup', () => {
-      if (this.isDragging) {
-        this.isDragging = false;
-        this.svg.style.cursor = 'grab';
-      }
-    });
+    const end = () => { start = null; this.svg.style.cursor = 'grab'; };
+    this.svg.addEventListener('pointerup', end);
+    this.svg.addEventListener('pointercancel', end);
+    const target = (e) => {
+      const el = e.target.closest('[data-cell], [data-net]');
+      if (!el) return null;
+      return el.dataset.cell !== undefined ? { cell: el.dataset.cell } : { bits: el.dataset.net.split(',').filter((b) => /^\d+$/.test(b)).map(Number) };
+    };
+    this.svg.addEventListener('click', (e) => { if (!moved && this.onSelect) this.onSelect(target(e)); });
+    this.svg.addEventListener('dblclick', (e) => { if (!moved && this.onOpen) this.onOpen(target(e)); });
 
     this.svg.addEventListener('wheel', (e) => {
       e.preventDefault();
@@ -592,7 +684,7 @@ class RTLSchematicEngine {
   render(code, lang = 'verilog') {
     this.lastCode = code;
     this.lastLang = lang;
-    this.lastNetlistSvg = null;
+    this.hitLayer.replaceChildren();
     const netlist = lang === 'vhdl' ? this.parseVHDL(code) : this.parseVerilog(code);
     this.currentNetlist = netlist;
 

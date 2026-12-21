@@ -7,7 +7,7 @@
 
 import { Engines, ensureDump, isTauri, loadSettings, saveSettings } from './engines/engines.js';
 import { classify, compileList, designFor, langOf, isTestbench } from './engines/pairs.js';
-import { synthesize } from './engines/synth.js';
+import { createSchematicView } from './schematic-view.js';
 import { TEMPLATES, decodeShare, encodeShare, fileNameError, listProjects, newProjectId, removeProject, storeProject } from './projects.js';
 
 const $ = (id) => document.getElementById(id);
@@ -34,14 +34,24 @@ let designEditor = null;
 let testbenchEditor = null;
 let waveform = null;
 let schematic = null;
+let schematicView = null;
 
 // ---------------------------------------------------------------------------
 // Boot
 
 document.addEventListener('DOMContentLoaded', async () => {
   waveform = new WaveformEngine($('waveform-viewport'), $('signal-list'), $('timeline-header'));
-  waveform.onCursorChange = highlightLogAtCursor;
+  waveform.onCursorChange = (t) => { highlightLogAtCursor(t); schematicView.timeChanged(); };
   schematic = new RTLSchematicEngine('schematic-container');
+  schematicView = createSchematicView({
+    canvas: schematic,
+    waveform,
+    project: () => state.project && { ...state.project, files: currentFiles(state.project) },
+    isOpen: () => state.tab === 'schematic',
+    isSimulated: () => Boolean(state.result && state.result.source === JSON.stringify(currentFiles(state.project))),
+    goTo,
+    activateTab
+  });
   forwardSignalListWheel();
 
   bindShell();
@@ -208,6 +218,7 @@ function setTheme(mode) {
   waveform.applyTheme();
   waveform.render();
   schematic.applyTheme();
+  schematicView.themeChanged();
   syncThemeButton();
 }
 
@@ -612,7 +623,7 @@ function filesChanged(select) {
   if (writeDraft()) setFinding('Not run yet. Press Run or Ctrl+Enter.', null);
   renderFileList();
   if (p.source === 'mine') renderMyProjects();
-  drawSchematic();
+  schematicView.refresh();
 }
 
 async function copyShareLink() {
@@ -640,44 +651,9 @@ async function openSharedLink() {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Schematic
-
-let schematicKey = '';
-let schematicDrawn = Promise.resolve();
-
-/** Quick sketch at once; for Verilog, real synthesis replaces it when the tab is open. */
-function drawSchematic() {
-  const p = state.project;
-  if (!p) return;
-  const files = currentFiles(p);
-  const compile = p.design ? compileList(files, [p.design], p.lang) : [];
-  const key = JSON.stringify([p.id, compile, files]);
-  if (key === schematicKey) return;
-  schematicKey = state.tab === 'schematic' ? key : '';
-  schematic.render(p.design ? p.files.get(p.design).content : '', p.lang);
-  if (!schematicKey) return;
-  if (!p.design) { setSchematicNote('Add a design file to see its schematic.'); return; }
-  if (p.lang === 'vhdl') { setSchematicNote('Quick sketch from the source text. Synthesized schematics work for Verilog only.'); return; }
-  setSchematicNote('Quick sketch. Synthesizing the real schematic…');
-  schematicDrawn = synthesize(files, compile, (percent) => {
-    if (key === schematicKey) setSchematicNote(`Quick sketch. Loading Yosys for the real schematic (about 12 MB, once): ${percent}%`);
-  }).then((svg) => {
-    if (key !== schematicKey) return;
-    schematic.showNetlist(svg);
-    setSchematicNote(`Synthesized by Yosys from ${compile.join(', ')}.`);
-  }).catch((err) => {
-    if (key !== schematicKey) return;
-    schematicKey = ''; // try again when the tab is opened next
-    setSchematicNote(`Quick sketch only, synthesis failed. ${err.message}`);
-  });
-}
-
-function setSchematicNote(text) { $('schematic-note').textContent = text; }
-
 async function exportSchematic(method) {
   activateTab('schematic');
-  await schematicDrawn;
+  await schematicView.ready();
   schematic[method]();
 }
 
@@ -751,6 +727,7 @@ async function runSimulation() {
   }));
   const stageText = { preprocess: 'Preprocessing', compile: 'Compiling', simulate: 'Simulating' };
 
+  const source = JSON.stringify(currentFiles(p));
   let result;
   try {
     result = await engine.simulate({
@@ -773,7 +750,7 @@ async function runSimulation() {
     if (!state.project.untrusted) runSimulation();
     return;
   }
-  state.result = { ...result, compile, engineLabel: engine.label, ranAt: new Date() };
+  state.result = { ...result, compile, source, engineLabel: engine.label, ranAt: new Date() };
   showResult(state.result);
 }
 
@@ -787,7 +764,7 @@ function resetResults() {
   $('console-count').hidden = true;
   state.logTimes = [];
   setMarkers([]);
-  drawSchematic();
+  schematicView.refresh();
 }
 
 function showResult(r) {
@@ -809,7 +786,7 @@ function showResult(r) {
   $('console-count').textContent = String(errors.length + warnings.length);
   $('console-count').hidden = !(errors.length + warnings.length);
 
-  drawSchematic();
+  schematicView.refresh();
 
   if (r.hasVcd && r.vcdContent) {
     waveform.parseVCD(r.vcdContent);
@@ -892,7 +869,11 @@ function setMarkers(diags) {
 
 function goTo(d) {
   const p = state.project;
-  if (d.file !== leftFile(p) && d.file !== p.testbench && p.files.has(d.file)) selectFile(d.file);
+  if (d.file !== leftFile(p) && d.file !== p.testbench && p.files.has(d.file)) {
+    p.shown = d.file === p.design ? null : d.file; // look at a helper without making it the design under test
+    renderFileList();
+    showActiveFiles();
+  }
   const ed = d.file === p.testbench ? testbenchEditor : designEditor;
   setView(ed === testbenchEditor ? 'testbench' : 'design');
   if (!ed) return;
@@ -1232,7 +1213,7 @@ function activateTab(name) {
   $('schematic-tab').hidden = name !== 'schematic';
   $('console-tab').hidden = name !== 'console';
   if (name === 'waveform') requestAnimationFrame(() => { waveform.resize(); waveform.zoomFit(); });
-  if (name === 'schematic') { drawSchematic(); requestAnimationFrame(() => schematic.zoomFit()); }
+  if (name === 'schematic') { schematicView.refresh(); requestAnimationFrame(() => schematic.zoomFit()); }
 }
 
 // The signal names scroll with the waveform: a wheel over the names scrolls the plot.
