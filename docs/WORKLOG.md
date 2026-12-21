@@ -250,6 +250,15 @@ Critique (app-screens §2.7) of the final screenshots:
 6. **No legend is needed.** The only colour codes are level, X and Z.
 7. **Phone:** the explorer folds away, and each view answers its question.
 
+### Release preparation (2026-12-21)
+
+- `public/engines/engines.js` reads a default simulation server from `<meta name="hdl-default-server">`. A server
+  in `?server=` or in Settings still wins. The tag is not in `index.html` yet: it needs the address of the deployed
+  Fly.io server. Until then the website has no VHDL engine by default.
+- flyctl 0.5.38 was installed in `~/.fly/bin`.
+- Checks repeated on this code: parity 21 passed, 0 failed. On a static copy under `/Verilog_Tool/`, Verilog ran in
+  the browser, a removed `;` was reported on line 10, VHDL showed "needs GHDL", and there were no page errors.
+
 ## 5. How the work was verified
 
 | Check | Command or method | Result |
