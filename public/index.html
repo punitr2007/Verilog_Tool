@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>HDL EDA Studio</title>
-  <meta name="description" content="Write Verilog, simulate it with Icarus Verilog in your browser, and read the waveform and RTL schematic.">
+  <meta name="description" content="Write Verilog or VHDL, simulate it in your browser, and read the waveform and RTL schematic.">
   <script>
     // Set the theme before first paint: saved choice, else the system setting.
     (function () {
@@ -16,8 +16,6 @@
       document.documentElement.dataset.theme = saved === 'light' || saved === 'dark' ? saved : sys;
     })();
   </script>
-  <!-- Runs VHDL for the hosted site; Verilog stays in the browser. Settings or ?server= override it. -->
-  <meta name="hdl-default-server" content="https://hdl-eda-studio-sim.fly.dev">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
@@ -283,8 +281,8 @@
 
       <fieldset class="field">
         <legend class="field-label">Simulation engine</legend>
-        <label class="radio"><input type="radio" name="engine" value="auto" checked> Automatic: this computer first; a remote server only for VHDL</label>
-        <label class="radio"><input type="radio" name="engine" value="browser"> Prefer the browser (Verilog only)</label>
+        <label class="radio"><input type="radio" name="engine" value="auto" checked> Automatic: always on this computer</label>
+        <label class="radio"><input type="radio" name="engine" value="browser"> Prefer the browser</label>
         <label class="radio"><input type="radio" name="engine" value="server"> Prefer the server</label>
       </fieldset>
 
@@ -294,7 +292,7 @@
           <input class="input" id="server-url-input" placeholder="https://your-server.fly.dev" autocomplete="off" spellcheck="false">
           <button type="button" class="btn btn-secondary" id="btn-test-server">Test</button>
         </div>
-        <p class="field-help" id="server-test-result">Needed for VHDL on the hosted site. Your design files are sent to this server when you run.</p>
+        <p class="field-help" id="server-test-result">Optional: Verilog and VHDL both run in your browser. With a server, your design files are sent to it when you run.</p>
       </div>
 
       <div class="field">

@@ -5,7 +5,7 @@ schematic side by side. It runs three ways:
 
 | Where | Verilog | VHDL | Your files |
 | --- | --- | --- | --- |
-| **The website** (GitHub Pages) | Icarus Verilog compiled to WebAssembly, running in your browser | Only with a simulation server set in Settings | Picked from your computer; edits stay in the browser |
+| **The website** (GitHub Pages) | Icarus Verilog compiled to WebAssembly, running in your browser | NVC compiled to WebAssembly, running in your browser | Picked from your computer; edits stay in the browser |
 | **Locally** (`npm start`) | Native `iverilog` + `vvp` | Native GHDL | Any folder on your computer, saved to disk |
 | **Desktop app** (Tauri) | Native `iverilog` + `vvp` | Native GHDL | Any folder, native folder picker |
 
@@ -18,9 +18,9 @@ a language here, the IDE says so.
 
 - **Two editors** (Monaco): the design under test and its testbench, with syntax colouring for Verilog,
   SystemVerilog and VHDL. Compile errors are underlined on their line; "Go to line" jumps there.
-- **Real simulation.** Icarus Verilog (`-g2012`) or GHDL (`--std=08`). The browser build gives the same waveform
-  and console output as native Icarus on every example in `workspace/` (checked by `npm run test:parity`).
-- **Waveform viewer:** buses in hex, decimal or binary; X and Z marked in their own colours; zoom with
+- **Real simulation.** Icarus Verilog (`-g2012`) for Verilog; NVC (website) or GHDL (locally) for VHDL-2008. `npm test`
+  checks that the browser builds give the same results as native Icarus and GHDL. VHDL runs stop at 1000 ns.
+- **Waveform viewer:** buses in hex, decimal or binary, and bit by bit when you click their name; X and Z marked in their own colours; zoom with
   Ctrl + wheel; drag signals to reorder; filter by name; export PNG or download the VCD.
 - **Output linked to time:** click a line the testbench printed (`$monitor`, `$display`) and the waveform cursor
   moves to that simulation time; move the cursor and the matching line is highlighted.
@@ -62,13 +62,14 @@ npm run desktop:build    # installers in src-tauri/target/release/bundle/
 `node scripts/build-examples.mjs`, which writes `public/examples/index.json` from the tracked folders in
 `workspace/`. Only folders committed to git are published.
 
-Verilog runs in the visitor's browser: the first run downloads Icarus Verilog (about 2.8 MB, cached after that).
+Simulations run in the visitor's browser: the first run downloads the simulator (about 3 MB each for Verilog and VHDL,
+cached after that).
 Code is not uploaded anywhere.
 
-## Optional simulation server (VHDL on the website)
+## Optional simulation server
 
-GHDL does not run in a browser. To offer VHDL on the website, run the server in public mode somewhere and enter its
-address in Settings (or open the site with `?server=https://…`).
+The website does not need one. To run native Icarus and GHDL for others, run the server in public mode somewhere, enter
+its address in Settings and choose "Prefer the server".
 
 ```bash
 docker build -t hdl-eda-studio-server .
@@ -91,6 +92,7 @@ public/                  the IDE (static; this is what GitHub Pages serves)
   projects.js            your projects and share links
   engines/               engine selection, simulation and synthesis workers, file dependencies
   vendor/iverilog/       Icarus Verilog for the browser (GPL-2.0, see SOURCE.md)
+  vendor/nvc/            NVC, the VHDL simulator, for the browser (GPL-3.0, see SOURCE.md)
   waveform.js            VCD parser and waveform canvas
   schematic.js           schematic view: quick sketch and synthesized netlist (SVG)
 server.js                local server and public simulation server
@@ -104,5 +106,6 @@ docs/WORKLOG.md          what changed, why, and how it was checked
 ## Licence
 
 MIT for this project (`LICENSE`). The vendored Icarus Verilog WebAssembly build in `public/vendor/iverilog/` is
-GPL-2.0-or-later; its source and build recipe are listed in `public/vendor/iverilog/SOURCE.md`. Loaded from a CDN when
+GPL-2.0-or-later; its source and build recipe are listed in `public/vendor/iverilog/SOURCE.md`. NVC in
+`public/vendor/nvc/` is GPL-3.0-or-later, see its `SOURCE.md`. Loaded from a CDN when
 needed: Monaco (MIT), Yosys from YoWASP (ISC), netlistsvg (MIT), elkjs (EPL).

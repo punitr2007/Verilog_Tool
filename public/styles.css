@@ -517,6 +517,15 @@ li:hover > .row-more, li:focus-within > .row-more { opacity: 1; }
 .signal-row.drop-after { box-shadow: inset 0 -2px 0 var(--select); }
 .drag-handle { width: 6px; height: 12px; opacity: 0.5; background-image: radial-gradient(circle, var(--muted) 1px, transparent 1.2px); background-size: 3px 4px; } /* taste-skill-ignore: dot pattern for a drag grip, not a decorative gradient */
 .sig-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.signal-row.bus { cursor: pointer; }
+.signal-row.bit { color: var(--muted); cursor: default; }
+.signal-row.bit .drag-handle { visibility: hidden; }
+/* Names line up: a bus has its arrow in the space the others leave free. */
+.sig-name-text { padding-left: 14px; }
+.signal-row.bit .sig-name-text { padding-left: 28px; }
+.sig-toggle { position: relative; height: 100%; font: inherit; text-align: left; }
+.sig-toggle::before { content: ""; position: absolute; left: 1px; top: 50%; width: 5px; height: 5px; margin-top: -3px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); transition: transform 120ms ease; }
+.sig-toggle[aria-expanded="true"]::before { transform: rotate(45deg); }
 .sig-width { color: var(--muted); font-size: 11px; }
 .sig-value-text { min-width: 32px; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
 .sig-value-text.val-high { color: var(--accent); }
@@ -543,12 +552,12 @@ li:hover > .row-more, li:focus-within > .row-more { opacity: 1; }
 .wave-log { display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--rule); }
 .wave-log-head { height: 28px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 12px; font-size: var(--fs-small); color: var(--text); font-weight: 500; border-bottom: 1px solid var(--rule); }
 .wave-log-head .muted { font-weight: 400; }
-.log-lines { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 4px 0; font: 400 var(--fs-data)/1.6 var(--font-mono); }
-.log-lines li { padding: 0 24px 0 12px; white-space: pre; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.log-lines { flex: 1; overflow: auto; padding: 4px 0; font: 400 var(--fs-data)/1.6 var(--font-mono); }
+.log-lines li { padding: 0 24px 0 12px; white-space: pre; width: max-content; min-width: 100%; color: var(--muted); }
 .log-lines li.timed { color: var(--text); cursor: pointer; }
 .log-lines li.timed:hover { background: var(--raised); }
 .log-lines li.at-cursor { background: var(--active); box-shadow: inset var(--select-w) 0 0 var(--select); }
-.log-lines li.empty { white-space: normal; font-family: var(--font); color: var(--muted); padding-top: 8px; }
+.log-lines li.empty { width: auto; white-space: normal; font-family: var(--font); color: var(--muted); padding-top: 8px; }
 
 /* Schematic tab */
 .schematic-container { position: absolute; inset: 0 0 28px 0; }
@@ -676,7 +685,8 @@ li:hover > .row-more, li:focus-within > .row-more { opacity: 1; }
   .pane + .pane { border-left: 0; }
   .wave { grid-template-columns: 136px minmax(0, 1fr); }
   .sig-width { display: none; }
-  .signal-row { grid-template-columns: 10px minmax(0, 1fr) auto; }
+  .drag-handle { display: none; } /* dragging needs a mouse */
+  .signal-row { grid-template-columns: minmax(30px, 1fr) auto; padding-left: 8px; }
   .results-head { overflow-x: auto; gap: 4px; padding: 0 4px; }
   .tab-tools .readout:first-child, .select-wrap { display: none; }
   .icon-btn { width: 44px; height: 44px; }

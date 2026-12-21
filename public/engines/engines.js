@@ -3,7 +3,7 @@
 //   desktop  Tauri app: native iverilog / GHDL on this computer
 //   server   an HDL EDA Studio server (same origin when run with `npm start`, or a
 //            public server set in Settings): native iverilog / GHDL
-//   browser  Icarus Verilog compiled to WebAssembly, in a Web Worker (Verilog only)
+//   browser  Icarus Verilog and NVC (VHDL) compiled to WebAssembly, in a Web Worker
 //
 // Every engine returns the same result shape:
 //   { success, stage, stdout, stderr, vcdContent, vcdFile, hasVcd, diagnostics, executionTimeMs, engine }
@@ -29,7 +29,7 @@ export const isTauri = () => Boolean(window.__TAURI_INTERNALS__ || window.__TAUR
 export function parseDiagnostics(text) {
   const out = [];
   for (const raw of String(text || '').split('\n')) {
-    const g = raw.match(/^(?:.*[\\/])?([^\\/:\s]+\.vhdl?):(\d+):(\d+):\s*(error|warning|note)?:?\s*(.*)$/i);
+    const g = raw.match(/^(?:.*[\\/])?([^\\/:\s]+\.vhdl?):(\d+):(\d+):\s*(error|warning|note|failure|fatal)?:?\s*(.*)$/i);
     if (g) {
       out.push({ file: g[1], line: Number(g[2]), column: Number(g[3]), severity: g[4] === 'warning' ? 'warning' : 'error', message: g[5].trim() });
       continue;
@@ -53,26 +53,19 @@ class BrowserEngine {
   constructor() {
     this.id = 'browser';
     this.label = 'Browser';
-    this.tool = 'Icarus Verilog 14 (WebAssembly)';
-    this.langs = ['verilog'];
+    this.tools = { verilog: 'Icarus Verilog 14 (WebAssembly)', vhdl: 'NVC 1.23 (WebAssembly)' };
     this.worker = null;
-    this.ready = false;
     this.seq = 0;
     this.onProgress = () => {};
   }
-  async available(lang) { return lang === 'verilog' && typeof Worker !== 'undefined' && typeof WebAssembly !== 'undefined'; }
+  async available() { return typeof Worker !== 'undefined' && typeof WebAssembly !== 'undefined'; }
   spawn() {
-    this.worker = new Worker(new URL('./wasm-iverilog.worker.js', import.meta.url), { type: 'module' });
+    this.worker = new Worker(new URL('./browser.worker.js', import.meta.url), { type: 'module' });
     this.worker.addEventListener('message', (e) => {
       if (e.data.type === 'progress') this.onProgress(e.data.loaded, e.data.total);
-      if (e.data.type === 'ready') this.ready = true;
     });
   }
-  warm() {
-    if (!this.worker) this.spawn();
-    this.worker.postMessage({ type: 'warm' });
-  }
-  simulate({ files, compile, onStage = () => {} }) {
+  simulate({ lang, files, compile, testbench, onStage = () => {} }) {
     if (!this.worker) this.spawn();
     const id = ++this.seq;
     const worker = this.worker;
@@ -90,20 +83,19 @@ class BrowserEngine {
         if (m.type === 'stage') {
           onStage(m.stage);
           // The download does not count against the run's time limit.
-          if (m.stage === 'preprocess' && !watchdog) {
+          if (!watchdog) {
             watchdog = setTimeout(() => {
               worker.terminate();
               this.worker = null;
-              this.ready = false;
-              done({ success: false, stage: 'timeout', stdout: '', stderr: `Stopped after ${RUN_TIMEOUT_MS / 1000} s: the simulation did not reach $finish. Check for a missing $finish or a clock that never stops.`, hasVcd: false, vcdContent: null, diagnostics: [] });
+              done({ success: false, stage: 'timeout', stdout: '', stderr: `Stopped after ${RUN_TIMEOUT_MS / 1000} s: ${lang === 'vhdl' ? 'the simulation did not end. Check for a loop without a wait.' : 'the simulation did not reach $finish. Check for a missing $finish or a clock that never stops.'}`, hasVcd: false, vcdContent: null, diagnostics: [] });
             }, RUN_TIMEOUT_MS);
           }
         }
-        if (m.type === 'result') { this.ready = true; done(m.result); }
+        if (m.type === 'result') done({ ...m.result, diagnostics: parseDiagnostics(m.result.stderr) });
         if (m.type === 'error') done({ success: false, stage: 'engine', stdout: '', stderr: m.message, hasVcd: false, vcdContent: null, diagnostics: [] });
       };
       worker.addEventListener('message', onMsg);
-      worker.postMessage({ type: 'run', id, files, compile, generation: '2012' });
+      worker.postMessage({ id, lang, files, compile, testbench });
     });
   }
 }
@@ -236,16 +228,14 @@ export class Engines {
   async connectServer() {
     this.server = null;
     const fromQuery = new URLSearchParams(location.search).get('server');
-    // A server set in Settings wins; else the site's default (<meta name="hdl-default-server">).
-    const meta = document.querySelector('meta[name="hdl-default-server"]');
-    const configured = fromQuery || this.settings.serverUrl || (meta && meta.content) || '';
+    const configured = fromQuery || this.settings.serverUrl;
     if (!isTauri() && location.protocol.startsWith('http')) {
       const same = new ServerEngine(new URL('./', location.href).href, 'Local server');
       if (await same.probe()) { this.server = same; return; }
     }
     if (configured) {
       const remote = new ServerEngine(configured.endsWith('/') ? configured : `${configured}/`, 'Server');
-      // Not contacted yet: available() does that, so Verilog-only visits never wake a sleeping server.
+      // Not contacted yet: available() does that, so a sleeping server is only woken when it is wanted.
       remote.lazy = true;
       this.server = remote;
     }
@@ -256,9 +246,8 @@ export class Engines {
     const pref = this.settings.engine;
     const order = pref === 'browser' ? [this.browser, this.desktop, this.server]
       : pref === 'server' ? [this.server, this.desktop, this.browser]
-      // Automatic: native tools on this computer first, then the browser, and a remote
-      // server only for what the browser cannot run (VHDL), so code stays local by default.
-      : [this.desktop, this.server && this.server.local ? this.server : null, this.browser, this.server];
+      // Automatic: native tools on this computer, then the browser. Code never leaves the computer.
+      : [this.desktop, this.server && this.server.local ? this.server : null, this.browser];
     for (const e of order) if (e && await e.available(lang)) return e;
     return null;
   }

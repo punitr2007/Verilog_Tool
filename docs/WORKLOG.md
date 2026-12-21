@@ -310,6 +310,24 @@ project, new file, two-file run, two-file schematic, reload, rename, delete, sha
 server with a throwaway folder: save, revert, header editing, broken code, SVG and PNG export; three-file VHDL on
 GHDL; both starter templates; `cargo check`; design inspector 0 FAIL, 0 WARN in both themes.
 
+### VHDL in the browser, and buses bit by bit (2026-12-21)
+
+- **NVC replaces the Fly.io server.** NVC r1.23.1 in WebAssembly (`public/vendor/nvc/`, 3.3 MB, plus 0.5 MB for the fixed
+  and floating point packages when a design uses them) runs VHDL-2008 in the visitor's browser. It was built with the
+  noslacklabs/engine-recipe scripts (commit `e68aceb`) in Docker; all four files have the hashes that project
+  publishes. `public/engines/nvc-pipeline.js` drives it and `browser.worker.js` now serves both languages. The
+  website contacts no simulation server any more; one can still be set in Settings.
+- **Compared with GHDL 4.1** (`scripts/parity-vhdl.mjs`, every signal at every time): the VHDL example, the 17
+  testbenches of the owner's own lab folder (not published), and fixtures for `numeric_std` with generics,
+  `fixed_pkg`, `std_logic_unsigned` and an error. All agree.
+- An earlier entry said that no GHDL WebAssembly build exists. One does (UnsignedChad/ghdl-wasm), but it lists full
+  simulation as in progress.
+- **VHDL runs stop at 1000 ns**, as on the server, because VHDL clocks usually never end. The page now says so when it happens.
+- **Buses open bit by bit:** click or tap a bus name in the waveform, or press Enter on it. Bits are numbered as
+  declared, move with their bus, and stay open after the next run. x and z are extended as VCD defines.
+- **Fixed on the way:** a bus with the value 1 was coloured like a single high bit; the end of long output lines was cut off;
+  buses not declared as `[n-1:0]` showed the wrong range; the signal names jumped to the top after reordering.
+
 ## 5. How the work was verified
 
 | Check | Command or method | Result |
@@ -361,18 +379,8 @@ node ~/.claude/skills/design-taste-frontend/scripts/inspect.mjs --app "http://12
 
 ## 7. Open items and known limits
 
-- **The Fly.io server is temporary.** The owner has no paid Fly plan and does not want to depend on one (2026-12-21), so it
-  was not updated with the playground release: VHDL projects with helper files fail there with "unit not found". When
-  it stops, the site says so and Verilog is unaffected. A VHDL simulator in the browser (NVC) would remove the need.
-- **The VHDL server runs strangers' code.** GHDL can read files and call system libraries, so treat everything in that
-  container as readable by visitors. Never add secrets to that Fly app, or other private apps to its organization's
-  network.
-- **VHDL on the website needs a server.** No GHDL WebAssembly build exists. NVC has a recipe in
-  `noslacklabs/engine-recipe` but no published files.
-- **The WASM build lacks optional VPI modules.** Only `system.vpi` is linked. `$sqrt`, `$ln` and other
-  `v2005_math` functions, and VPI modules other than `system.vpi`, do not run in the browser. Native runs have them.
-- **The editor and fonts load from CDNs** (cdnjs for Monaco, Google Fonts), so the desktop app needs a network
-  connection for the editor. Vendoring Monaco would remove that.
+- **The Fly.io app `hdl-eda-studio-sim` is no longer used** by the website and can be deleted. If it or another public
+  server is kept: it runs strangers' code, so never add secrets to it or private apps to its organization's network.
 - **Schematics for VHDL are still sketches.** Yosys reads VHDL only with a GHDL plugin that has no browser build.
 - **Your projects live in one browser.** Clearing its data deletes them. A share link or "Download source files" is the backup.
 - **Desktop releases are not set up.** Phase 7 of the plan (a `tauri-action` workflow on `v*` tags) is not started.

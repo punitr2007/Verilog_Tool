@@ -684,12 +684,14 @@ async function exportSchematic(method) {
 // ---------------------------------------------------------------------------
 // Engines
 
+const NO_ENGINE = 'This browser cannot run simulations: it lacks WebAssembly or Web Workers. Try a current Chrome, Firefox, Edge or Safari.';
+
 async function updateEngineChip() {
   const p = state.project;
   const chip = $('engine-chip');
   const label = $('engine-label');
   if (!p) return null;
-  if (p.lang === 'vhdl' && engines.server && engines.server.lazy && !engines.server.health) {
+  if (engines.settings.engine === 'server' && engines.server && engines.server.lazy && !engines.server.health) {
     setFinding('Connecting to the simulation server…', 'busy');
   }
   const engine = await engines.pick(p.lang);
@@ -699,14 +701,12 @@ async function updateEngineChip() {
   chip.classList.toggle('none', !engine);
   if (!engine) {
     label.textContent = `${langName} · no engine`;
-    chip.title = p.lang === 'vhdl'
-      ? 'VHDL needs GHDL. Connect a simulation server in Settings, run the project locally with npm start, or use the desktop app.'
-      : 'No engine can run Verilog here.';
+    chip.title = NO_ENGINE;
   } else {
     const where = engine.id === 'browser' ? 'in browser' : engine.id === 'desktop' ? 'desktop' : (engine.local ? 'local server' : 'server');
     label.textContent = `${langName} · ${where}`;
     chip.title = engine.id === 'browser'
-      ? `${engine.tool}. Runs on this computer; your code is not uploaded.`
+      ? `${engine.tools[p.lang]}. Runs on this computer; your code is not uploaded.`
       : `${engine.tool}${engine.id === 'server' && !engine.local ? `. Your files are sent to ${engine.baseUrl}.` : ''}`;
   }
   $('m-gtkwave').disabled = !(engines.disk && p.diskPath);
@@ -718,7 +718,7 @@ function onDownloadProgress(loaded, total) {
   const mb = (n) => (n / 1048576).toFixed(1);
   const pct = total && loaded <= total ? loaded / total : null;
   setFinding(
-    `Downloading Icarus Verilog for the browser, once: <b>${mb(loaded)}${pct !== null ? ` of ${mb(total)}` : ''} MB</b>` +
+    `Downloading the ${state.project.lang === 'vhdl' ? 'VHDL simulator (NVC)' : 'Verilog simulator (Icarus)'} for the browser, once: <b>${mb(loaded)}${pct !== null ? ` of ${mb(total)}` : ''} MB</b>` +
     (pct !== null ? `<span class="progress" aria-hidden="true"><span style="transform:scaleX(${pct.toFixed(3)})"></span></span>` : ''),
     'busy', true);
 }
@@ -734,14 +734,7 @@ async function runSimulation() {
   const engine = await updateEngineChip();
   if (state.project !== p || state.running) return;
   if (!engine) {
-    setFinding(
-      p.lang === 'vhdl'
-        ? engines.server && engines.server.lazy && !engines.server.health
-          ? 'The simulation server that runs VHDL did not answer. Press Run to try again, or run this project on your computer with npm start.'
-          : 'VHDL needs GHDL, which does not run in the browser. Connect a simulation server, run this project locally with npm start, or use the desktop app.'
-        : 'No engine can run Verilog here.',
-      'error');
-    setFindingActions([{ label: 'Settings', onClick: openSettings }]);
+    setFinding(NO_ENGINE, 'error');
     return;
   }
 
@@ -847,7 +840,9 @@ function showResult(r) {
   }
 
   const sigs = waveform.signals.length;
-  const span = waveform.signals.length ? `${waveform.formatTime(waveform.maxTime)} ${waveform.timeScale} simulated` : 'no waveform';
+  // VHDL runs stop at 1000 ns, because a VHDL clock usually never ends. Say so instead of cutting silently.
+  const atLimit = p.lang === 'vhdl' && sigs && waveform.maxTime * UNIT_SEC[waveform.timeScale] > 0.98e-6;
+  const span = sigs ? `${waveform.formatTime(waveform.maxTime)} ${waveform.timeScale} simulated${atLimit ? ' (VHDL runs stop at 1000 ns)' : ''}` : 'no waveform';
   setFinding(
     `Ran in <b>${r.executionTimeMs} ms</b> on ${escapeHtml(r.engineLabel.toLowerCase())} · ${sigs} signal${sigs === 1 ? '' : 's'} · ${span}` +
     (warnings.length ? ` · <b>${warnings.length} warning${warnings.length === 1 ? '' : 's'}</b>` : ''),
@@ -942,7 +937,7 @@ function renderOutputLog(stdout) {
   if (!lines.length) {
     const li = document.createElement('li');
     li.className = 'empty';
-    li.textContent = 'The testbench printed nothing. Use $display or $monitor to log values with their time.';
+    li.textContent = 'The testbench printed nothing. Use ' + (state.project.lang === 'vhdl' ? 'report' : '$display or $monitor') + ' to log values with their time.';
     ol.appendChild(li);
     $('log-hint').textContent = '';
     return;
@@ -958,8 +953,10 @@ function renderOutputLog(stdout) {
     const named = line.match(/\btime\s*[=:]\s*(\d+(?:\.\d+)?)/i);
     if (named) t = Number(named[1]);
     else if (timeColumn) { const lead = line.match(/^\s*(\d+(?:\.\d+)?)\s*(\||\s)/); if (lead) t = Number(lead[1]); }
-    if (t !== null && factor !== null) {
-      const tDisp = t * factor;
+    // VHDL report lines carry their time and unit: "note: 30ns+0: …" (NVC), "@30ns:(report note)" (GHDL)
+    const vhdl = line.match(/[@ ](\d+)(fs|ps|ns|us|ms)(?:\+\d+)?:/);
+    if (factor !== null && (vhdl || t !== null)) {
+      const tDisp = vhdl ? Number(vhdl[1]) * UNIT_SEC[vhdl[2]] / UNIT_SEC[waveform.timeScale] : t * factor;
       li.classList.add('timed');
       li.title = `Move the cursor to ${waveform.formatTime(tDisp)} ${waveform.timeScale}`;
       li.addEventListener('click', () => {
@@ -1320,7 +1317,7 @@ function openSettings() {
   out.className = 'field-help';
   out.textContent = engines.server && engines.server.health
     ? `Connected now: ${engines.server.label} (${engines.server.tool}).`
-    : 'Needed for VHDL on the hosted site. Your design files are sent to this server when you run.';
+    : 'Optional: Verilog and VHDL both run in your browser. With a server, your design files are sent to it when you run.';
   $('settings-dialog').showModal();
 }
 

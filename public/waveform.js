@@ -15,6 +15,7 @@ class WaveformEngine {
     this.signals = [];        // every parsed signal
     this.visibleSignals = []; // signals that pass the filter
     this.filterQuery = '';
+    this.expanded = new Set(); // names of the buses shown bit by bit; kept from run to run
 
     this.timeScale = 'ns';    // display unit chosen by parseVCD
     this.minTime = 0;
@@ -132,8 +133,7 @@ class WaveformEngine {
 
   setFilter(query) {
     this.filterQuery = (query || '').toLowerCase().trim();
-    this.visibleSignals = !this.filterQuery ? [...this.signals] : this.signals.filter((s) =>
-      s.shortName.toLowerCase().includes(this.filterQuery) || s.name.toLowerCase().includes(this.filterQuery));
+    this.refreshVisible();
     this.renderSignalList();
     this.resize();
     this.render();
@@ -368,7 +368,7 @@ class WaveformEngine {
       }
     }
     this.signals = uniqueSignals.length > 0 ? uniqueSignals : this.signals;
-    this.visibleSignals = [...this.signals];
+    this.refreshVisible();
 
     this.minTime = 0;
     this.maxTime = maxTimeFound > 0 ? (Math.round(maxTimeFound * scaleToDisplay * 1000000) / 1000000) : 40;
@@ -396,7 +396,7 @@ class WaveformEngine {
     if (width === 1) return val;
 
     // A bus with any x or z bit shows its bits rather than a number.
-    if (/[xz]/i.test(String(val))) return String(val).toUpperCase().padStart(width, '0');
+    if (/[xz]/i.test(String(val))) return WaveformEngine.padBits(val, width).toUpperCase();
     try {
       const num = BigInt('0b' + (String(val) || '0'));
       if (radix === 'hex') return '0x' + num.toString(16).toUpperCase().padStart(Math.ceil(width / 4), '0');
@@ -435,29 +435,60 @@ class WaveformEngine {
     return lastVal;
   }
 
+  /** Move a signal before or after another one. Bit rows belong to their bus and move with it. */
   reorderSignals(fromIndex, toIndex, isAfter) {
-    if (fromIndex < 0 || fromIndex >= this.visibleSignals.length) return;
-    if (toIndex < 0 || toIndex >= this.visibleSignals.length) return;
-
-    const movedSignal = this.visibleSignals[fromIndex];
-    this.visibleSignals.splice(fromIndex, 1);
-
-    let insertIndex;
-    if (fromIndex < toIndex) insertIndex = isAfter ? toIndex : toIndex - 1;
-    else insertIndex = isAfter ? toIndex + 1 : toIndex;
-    insertIndex = Math.max(0, Math.min(this.visibleSignals.length, insertIndex));
-    this.visibleSignals.splice(insertIndex, 0, movedSignal);
-
-    const masterFrom = this.signals.indexOf(movedSignal);
-    if (masterFrom !== -1) {
-      this.signals.splice(masterFrom, 1);
-      const nextVisible = this.visibleSignals[insertIndex + 1];
-      const masterTo = nextVisible ? this.signals.indexOf(nextVisible) : this.signals.length;
-      this.signals.splice(masterTo === -1 ? this.signals.length : masterTo, 0, movedSignal);
-    }
-
+    const moved = this.visibleSignals[fromIndex];
+    const row = this.visibleSignals[toIndex];
+    if (!moved || !row || moved.parent) return;
+    const target = row.parent || row;
+    if (target === moved) return;
+    this.signals.splice(this.signals.indexOf(moved), 1);
+    this.signals.splice(this.signals.indexOf(target) + (isAfter || row.parent ? 1 : 0), 0, moved);
+    this.refreshVisible();
     this.renderSignalList();
     this.render();
+  }
+
+  /** Rows to show: the signals that pass the filter, each opened bus followed by its bits. */
+  refreshVisible() {
+    const q = this.filterQuery;
+    this.visibleSignals = this.signals
+      .filter((s) => !q || s.shortName.toLowerCase().includes(q) || s.name.toLowerCase().includes(q))
+      .flatMap((s) => (this.expanded.has(s.name) ? [s, ...(s.bits = s.bits || WaveformEngine.bitSignals(s))] : [s]));
+  }
+
+  toggleBits(sig) {
+    if (sig.isAnalog || sig.width < 2) return;
+    if (!this.expanded.delete(sig.name)) this.expanded.add(sig.name);
+    this.refreshVisible();
+    this.renderSignalList();
+    this.resize();
+    this.render();
+    // The rows were rebuilt: keep the keyboard where it was.
+    this.signalListContainer.children[this.visibleSignals.indexOf(sig)].querySelector('.sig-toggle').focus({ preventScroll: true });
+  }
+
+  /** A VCD bus value at full width. VCD drops leading digits: x and z extend as themselves, 0 and 1 as 0. */
+  static padBits(val, width) {
+    const v = String(val);
+    return v.padStart(width, v[0] === 'x' || v[0] === 'z' ? v[0] : '0');
+  }
+
+  /** One 1-bit signal per bit of a bus, leftmost first, numbered as declared ([3:0], [0:7], [7:4]). */
+  static bitSignals(sig) {
+    const range = sig.shortName.match(/\[(-?\d+):(-?\d+)\]$/);
+    const left = range ? Number(range[1]) : sig.width - 1;
+    const step = range && Number(range[2]) > left ? 1 : -1;
+    const base = sig.shortName.replace(/\s*\[[^\]]*\]$/, '');
+    return Array.from({ length: sig.width }, (_, i) => {
+      const changes = [];
+      for (const c of sig.changes) {
+        const val = WaveformEngine.padBits(c.val, sig.width)[i];
+        if (!changes.length || changes[changes.length - 1].val !== val) changes.push({ time: c.time, val });
+      }
+      const label = `[${left + i * step}]`;
+      return { parent: sig, label, name: `${sig.scope ? `${sig.scope}.` : ''}${base}${label}`, shortName: base + label, scope: sig.scope, width: 1, isAnalog: false, changes };
+    });
   }
 
   renderSignalList() {
@@ -474,20 +505,29 @@ class WaveformEngine {
       const item = document.createElement('div');
       item.className = 'signal-row';
       item.style.height = `${this.rowHeight}px`;
-      item.draggable = true;
+      item.draggable = !sig.parent;
       item.dataset.index = idx;
-      item.title = `${sig.name} — drag to reorder`;
+      const isBus = !sig.isAnalog && sig.width > 1;
+      const open = isBus && this.expanded.has(sig.name);
+      item.title = sig.parent ? sig.name : `${sig.name}: ${isBus ? `click to ${open ? 'hide' : 'show'} its bits, ` : ''}drag to reorder`;
+      item.classList.toggle('bus', isBus);
+      item.classList.toggle('bit', Boolean(sig.parent));
 
-      const kind = sig.isAnalog ? 'real' : sig.width > 1 ? `[${sig.width - 1}:0]` : '';
+      const kind = sig.isAnalog ? 'real' : isBus ? (sig.shortName.match(/\[[^\]]*\]$/) || [`[${sig.width - 1}:0]`])[0] : '';
+      const tag = isBus ? 'button' : 'span';
       item.innerHTML = `
         <span class="drag-handle" aria-hidden="true"></span>
-        <span class="sig-name-text"></span>
+        <${tag} class="sig-name-text${isBus ? ' sig-toggle' : ''}"></${tag}>
         <span class="sig-width"></span>
         <span class="sig-value-text" id="sig-val-${idx}">–</span>`;
       // Name relative to the top scope: "uut.gray" for the design's net, "gray" for the testbench's.
       const scopeTail = sig.scope.split('.').slice(1).join('.');
       const bare = sig.shortName.replace(/\s*\[.*\]$/, '');
-      item.querySelector('.sig-name-text').textContent = scopeTail ? `${scopeTail}.${bare}` : bare;
+      item.querySelector('.sig-name-text').textContent = sig.parent ? sig.label : scopeTail ? `${scopeTail}.${bare}` : bare;
+      if (isBus) {
+        item.querySelector('.sig-toggle').setAttribute('aria-expanded', String(open));
+        item.addEventListener('click', () => this.toggleBits(sig));
+      }
       item.querySelector('.sig-width').textContent = kind;
 
       item.addEventListener('mouseenter', () => { this.setHoveredRow(idx); this.render(); });
@@ -521,6 +561,7 @@ class WaveformEngine {
 
       this.signalListContainer.appendChild(item);
     });
+    this.signalListContainer.scrollTop = this.canvasContainer.scrollTop; // rebuilding the rows reset it
     this.updateSignalValuesAtCursor();
   }
 
@@ -531,7 +572,7 @@ class WaveformEngine {
       const rawVal = this.getValueAtTime(sig, this.cursorTime);
       el.textContent = this.formatValue(rawVal, sig.width, this.radixMode, sig);
       let state = 'val-low';
-      if (rawVal === '1') state = 'val-high';
+      if (rawVal === '1' && sig.width === 1) state = 'val-high';
       else if (rawVal === 'x' || /x/i.test(String(rawVal))) state = 'val-x';
       else if (rawVal === 'z' || /z/i.test(String(rawVal))) state = 'val-z';
       el.className = `sig-value-text ${state}`;

@@ -2,7 +2,7 @@
 //
 // The browser has no process spawning and no dlopen, so the three Icarus programs
 // (ivlpp, ivl, vvp) are separate Emscripten modules and this file plays the part of
-// the `iverilog` driver. It is shared by the Web Worker (wasm-iverilog.worker.js) and
+// the `iverilog` driver. It is shared by the Web Worker (browser.worker.js) and
 // by the Node parity test (scripts/parity.mjs), so both run exactly the same steps.
 //
 // The modules are vendored in public/vendor/iverilog/ (GPL-2.0-or-later, see SOURCE.md).
