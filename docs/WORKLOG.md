@@ -278,6 +278,38 @@ Checked on the deployed server (https://hdl-eda-studio-sim.fly.dev): Icarus 11.0
 `exp09_jk_flipflop` ran in 27 ms and `05_vhdl_logic_gates` in 60 ms; `/api/project/load?path=/etc` gave 403; only
 the origin `https://punitr2007.github.io` was allowed. From a stopped machine the first answer took 6.1 s.
 
+### Playground features and the real schematic (2026-12-21)
+
+Asked for: a visible schematic, creating files, and a site that works like EDA Playground. The projects the user
+listed were looked at for ideas (Silinx, FPGALab, playhdl, rueda; also VeriSim). No code was taken from them.
+
+**The blank schematic was a bug in this redesign.** The rule `svg { width: 16px; height: 16px }`, meant for icons,
+also shrank the schematic to 16 × 16 px. The earlier "fixed" note in this log was wrong: only the height of the
+container had been measured, not the drawing.
+
+- **Synthesized schematic** (`public/engines/synth.js`, `synth.worker.js`, `showNetlist()` in `schematic.js`):
+  `prep -auto-top; write_json -compat-int` in Yosys 0.72.1309 (YoWASP), drawn by netlistsvg 1.0.2. Everything runs in the
+  browser and loads from jsDelivr on first use (about 12 MB). Netlist names come from user code, so only known
+  shapes and attributes are copied into the page. The old sketch shows while Yosys loads, if it fails, and for VHDL.
+- **elkjs must stay at 0.3.0.** With 0.7.1 and 0.9.3 the picture looks fine but wires end on the wrong pins. Every
+  cell pin of all 21 example designs was compared with the netlist: 360 of 360 right with 0.3.0; with 0.9.3 only
+  128 were right, 9 were wrong and 223 had no wire end.
+- **Projects and files** (`public/projects.js`, `public/app.js`): new project (Verilog or VHDL), new file, rename,
+  delete. Stored in the browser. Files that exist in a folder on disk are renamed and deleted there, not here.
+- **Several files:** `compileList()` in `public/engines/pairs.js` adds the files that define the modules, packages
+  or entities in use, dependencies first. Unrelated files stay out, so the old "already declared" error does not
+  return. The server and the desktop app take the same list (`compile`).
+- **Share links:** the project is compressed into `#p=…`. Links are checked when opened (names, types, 1 MB limit)
+  and never run by themselves, because a local server would run them with the user's rights.
+- **Fixed on the way:** an edit made less than 0.4 s before opening another project was lost; full browser storage
+  failed silently; the desktop app marked files as saved that it had not written; reopening an example after saving
+  showed the old text; Enter in a dialog cancelled it; Escape in Settings could save again.
+
+Checked: `npm test` (7 dependency, 11 project and link checks, 21 parity pairs); in Chrome on a static copy: new
+project, new file, two-file run, two-file schematic, reload, rename, delete, share link opened again; on the local
+server with a throwaway folder: save, revert, header editing, broken code, SVG and PNG export; three-file VHDL on
+GHDL; both starter templates; `cargo check`; design inspector 0 FAIL, 0 WARN in both themes.
+
 ## 5. How the work was verified
 
 | Check | Command or method | Result |
@@ -338,8 +370,8 @@ node ~/.claude/skills/design-taste-frontend/scripts/inspect.mjs --app "http://12
   `v2005_math` functions, and VPI modules other than `system.vpi`, do not run in the browser. Native runs have them.
 - **The editor and fonts load from CDNs** (cdnjs for Monaco, Google Fonts), so the desktop app needs a network
   connection for the editor. Vendoring Monaco would remove that.
-- **The schematic is a pattern parser, not synthesis.** The screen says so. Phase 6 of the plan (Yosys in WASM
-  plus netlistsvg) is not started.
+- **Schematics for VHDL are still sketches.** Yosys reads VHDL only with a GHDL plugin that has no browser build.
+- **Your projects live in one browser.** Clearing its data deletes them. A share link or "Download source files" is the backup.
 - **Desktop releases are not set up.** Phase 7 of the plan (a `tauri-action` workflow on `v*` tags) is not started.
 - **Root files from earlier sessions** (`demo_logo.png`, `basic_gates_rtl.png`, `basic_gates_rtl.svg`) are no longer
   referenced and were left in place for the owner to decide.

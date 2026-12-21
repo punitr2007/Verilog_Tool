@@ -47,3 +47,41 @@ export function pairsForFolder(names, lang = 'verilog') {
   }
   return pairs;
 }
+
+const DEFINES = {
+  verilog: /\b(?:module|macromodule|interface|package|program)\s+(?:automatic\s+|static\s+)?([A-Za-z_][\w$]*)/g,
+  vhdl: /\b(?:entity|package)\s+(?!body\b)([a-z]\w*)\s+is\b/g
+};
+
+/**
+ * Names to compile for `roots`, dependencies first: the roots plus every file that defines
+ * a module, package or entity they use. Files nobody uses stay out, so two unrelated files
+ * of one folder may define the same module. `include'd files stay out too.
+ */
+export function compileList(files, roots, lang = 'verilog') {
+  const info = new Map();
+  const included = new Set();
+  for (const f of files) {
+    if (langOf(f.name) !== lang || HEADER_EXT.test(f.name)) continue;
+    let text = lang === 'vhdl' ? f.content.replace(/--.*$/gm, '').toLowerCase() : f.content.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+    for (const m of text.matchAll(/`include\s+"([^"]+)"/g)) included.add(m[1].split(/[\\/]/).pop());
+    text = text.replace(/"(?:[^"\\\n]|\\.)*"/g, '""');
+    info.set(f.name, { defs: [...text.matchAll(DEFINES[lang])].map((m) => m[1]), words: new Set(text.match(/[A-Za-z_][\w$]*/g)) });
+  }
+  const list = [];
+  const seen = new Set();
+  const have = new Set(roots.flatMap((n) => (info.has(n) ? info.get(n).defs : [])));
+  const visit = (name) => {
+    if (seen.has(name)) return;
+    seen.add(name);
+    for (const [other, { defs }] of info) {
+      if (seen.has(other) || roots.includes(other) || included.has(other) || isTestbench(other)) continue;
+      if (!defs.some((d) => info.get(name)?.words.has(d)) || defs.some((d) => have.has(d))) continue;
+      defs.forEach((d) => have.add(d));
+      visit(other);
+    }
+    list.push(name);
+  };
+  roots.forEach(visit);
+  return list;
+}

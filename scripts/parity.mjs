@@ -11,7 +11,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runIverilog } from '../public/engines/iverilog-pipeline.js';
-import { pairsForFolder } from '../public/engines/pairs.js';
+import { compileList, pairsForFolder } from '../public/engines/pairs.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const vendor = path.join(root, 'public', 'vendor', 'iverilog');
@@ -66,7 +66,8 @@ for (const dir of folders) {
     }
     fs.rmSync(tmp, { recursive: true, force: true });
 
-    const w = await runIverilog({ files, compile: [design, tb], tools });
+    // The dependency search must not add anything to these self-contained pairs.
+    const w = await runIverilog({ files, compile: compileList(files, [design, tb]), tools });
 
     const problems = [];
     if (nativeOk !== w.success) problems.push(`success native=${nativeOk} wasm=${w.success} (${w.stage}: ${w.stderr.split('\n')[0]})`);

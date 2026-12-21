@@ -72,7 +72,7 @@ class BrowserEngine {
     if (!this.worker) this.spawn();
     this.worker.postMessage({ type: 'warm' });
   }
-  simulate({ files, design, testbench, onStage = () => {} }) {
+  simulate({ files, compile, onStage = () => {} }) {
     if (!this.worker) this.spawn();
     const id = ++this.seq;
     const worker = this.worker;
@@ -103,7 +103,7 @@ class BrowserEngine {
         if (m.type === 'error') done({ success: false, stage: 'engine', stdout: '', stderr: m.message, hasVcd: false, vcdContent: null, diagnostics: [] });
       };
       worker.addEventListener('message', onMsg);
-      worker.postMessage({ type: 'run', id, files, compile: [design, testbench], generation: '2012' });
+      worker.postMessage({ type: 'run', id, files, compile, generation: '2012' });
     });
   }
 }
@@ -145,11 +145,11 @@ class ServerEngine {
     return this.langs.includes(lang);
   }
   get local() { return this.health && this.health.mode === 'local'; }
-  async simulate({ lang, files, design, testbench, targetDir }) {
+  async simulate({ lang, files, design, testbench, compile, targetDir }) {
     const r = await fetch(this.url('api/simulate'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ lang, files, designFileName: design, testbenchFileName: testbench, targetDir: this.local ? targetDir : undefined })
+      body: JSON.stringify({ lang, files, compile, designFileName: design, testbenchFileName: testbench, targetDir: this.local ? targetDir : undefined })
     });
     const j = await r.json().catch(() => ({ success: false, stage: 'server', stderr: `Server answered ${r.status}` }));
     return { ...j, diagnostics: parseDiagnostics(j.stderr), engine: this.id };
@@ -190,11 +190,12 @@ class DesktopEngine {
     } catch (_) { return false; }
   }
   async available(lang) { return this.langs.includes(lang); }
-  async simulate({ lang, files, design, testbench, targetDir }) {
+  async simulate({ lang, files, design, testbench, compile, targetDir }) {
     const byName = Object.fromEntries(files.map((f) => [f.name, f.content]));
     const r = await this.invoke('run_simulation', {
       design: byName[design], testbench: byName[testbench], targetDir, lang,
-      designFileName: design, testbenchFileName: testbench
+      designFileName: design, testbenchFileName: testbench,
+      compile, helpers: files.filter((f) => f.name !== design && f.name !== testbench)
     });
     const stderr = r.stderr || r.error || '';
     return {

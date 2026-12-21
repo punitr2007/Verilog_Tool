@@ -342,6 +342,12 @@ fn launch_gtkwave(target_dir: Option<String>) -> Result<String, String> {
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct SourceFile {
+    name: String,
+    content: String,
+}
+
 #[tauri::command]
 fn run_simulation(
     design: String,
@@ -350,6 +356,8 @@ fn run_simulation(
     lang: String,
     design_file_name: Option<String>,
     testbench_file_name: Option<String>,
+    compile: Option<Vec<String>>,
+    helpers: Option<Vec<SourceFile>>,
 ) -> SimulationResult {
     let start_time = Instant::now();
     let is_vhdl = lang == "vhdl";
@@ -415,6 +423,29 @@ fn run_simulation(
         };
     }
 
+    // Other files of the project: helper modules, headers and data. Names only, never paths.
+    for h in helpers.unwrap_or_default() {
+        let valid = Path::new(&h.name).file_name().map_or(false, |n| n == h.name.as_str());
+        let written = if valid { fs::write(sim_dir.join(&h.name), &h.content).map_err(|e| e.to_string()) } else { Err("not a file name".to_string()) };
+        if let Err(e) = written {
+            return SimulationResult {
+                success: false,
+                stage: "io_error".to_string(),
+                stdout: String::new(),
+                stderr: format!("Failed to write {}: {}", h.name, e),
+                vcd_content: String::new(),
+                has_vcd: false,
+                execution_time_ms: start_time.elapsed().as_millis() as u64,
+            };
+        }
+    }
+    // Files to compile, dependencies first.
+    let sources: Vec<PathBuf> = compile
+        .unwrap_or_else(|| vec![d_name.clone(), tb_name.clone()])
+        .iter()
+        .filter_map(|n| Path::new(n).file_name().map(|f| sim_dir.join(f)))
+        .collect();
+
     if is_vhdl {
         let mut top_entity = "testbench".to_string();
         if let Some(start) = testbench.find("entity") {
@@ -444,8 +475,10 @@ fn run_simulation(
         // Analyse, elaborate, run: GHDL is called directly with argument lists (no shell),
         // stopping at the first step that fails.
         let vcd_arg = format!("--vcd={}", default_vcd_file.display());
+        let mut analyse: Vec<std::ffi::OsString> = vec!["-a".into(), "--std=08".into()];
+        analyse.extend(sources.iter().map(|p| p.clone().into_os_string()));
         let steps: Vec<Vec<std::ffi::OsString>> = vec![
-            vec!["-a".into(), "--std=08".into(), design_file.clone().into_os_string(), tb_file.clone().into_os_string()],
+            analyse,
             vec!["-e".into(), "--std=08".into(), top_entity.clone().into()],
             vec!["-r".into(), "--std=08".into(), top_entity.clone().into(), vcd_arg.into(), "--stop-time=1000ns".into()],
         ];
@@ -512,8 +545,7 @@ fn run_simulation(
             .arg(&sim_dir)
             .arg("-o")
             .arg(&simv_file)
-            .arg(&design_file)
-            .arg(&tb_file);
+            .args(&sources);
 
         let compile_out = compile_cmd
             .current_dir(&sim_dir)

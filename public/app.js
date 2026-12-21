@@ -6,7 +6,9 @@
 // Edits are kept per project in this browser until saved, so nothing is lost on reload.
 
 import { Engines, ensureDump, isTauri, loadSettings, saveSettings } from './engines/engines.js';
-import { classify, designFor, langOf, isTestbench } from './engines/pairs.js';
+import { classify, compileList, designFor, langOf, isTestbench } from './engines/pairs.js';
+import { synthesize } from './engines/synth.js';
+import { TEMPLATES, decodeShare, encodeShare, fileNameError, listProjects, newProjectId, removeProject, storeProject } from './projects.js';
 
 const $ = (id) => document.getElementById(id);
 const MONACO_BASE = 'https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.45.0/min/';
@@ -14,10 +16,12 @@ const LAST_PROJECT_KEY = 'hdl-eda-studio.last';
 const THEME_KEY = 'hdl-eda-studio.theme';
 const DRAFT_PREFIX = 'hdl-eda-studio.draft.';
 const DEFAULT_PROJECT = 'exp04_bin_to_gray';
+const SITE = 'https://punitr2007.github.io/Verilog_Tool/'; // share links made on localhost or in the desktop app point here
 
 const state = {
   catalogue: [],
-  project: null,        // { id, title, source, diskPath, lang, files: Map(name -> {original, content}), design, testbench }
+  project: null,        // { id, title, source, diskPath, lang, files: Map(name -> {original, content}), design, testbench, shown, untrusted, base }
+                        // original is undefined for a file added here; shown is a header or data file open in the left editor
   result: null,         // last simulation result
   running: false,
   tab: 'waveform',
@@ -55,14 +59,20 @@ document.addEventListener('DOMContentLoaded', async () => {
   engines.browser.onProgress = onDownloadProgress;
 
   await state.editorsReady.catch(() => null);
+  renderMyProjects();
+  window.addEventListener('hashchange', openSharedLink);
+  window.addEventListener('pagehide', flushDraft);
+  if (await openSharedLink()) return;
   const last = safeGet(LAST_PROJECT_KEY);
+  const mine = listProjects().find((e) => e.id === last);
+  if (mine) { openMine(mine); return; }
   const start = state.catalogue.find((e) => e.id === last) || state.catalogue.find((e) => e.id === DEFAULT_PROJECT) || state.catalogue[0];
   if (start) openExample(start, { run: true });
   else setFinding('No examples found. Open a folder to start.', null);
 });
 
 function safeGet(k) { try { return localStorage.getItem(k); } catch (_) { return null; } }
-function safeSet(k, v) { try { localStorage.setItem(k, v); } catch (_) { /* storage full or blocked */ } }
+function safeSet(k, v) { try { localStorage.setItem(k, v); return true; } catch (_) { return false; /* storage full or blocked */ } }
 function safeDel(k) { try { localStorage.removeItem(k); } catch (_) { /* ignore */ } }
 
 async function loadCatalogue() {
@@ -219,12 +229,13 @@ function renderCatalogue() {
   $('starter-count').textContent = starter.length || '';
 }
 
-function fillList(ul, entries) {
+/** onManage(entry): adds a "rename or delete" button to each row. */
+function fillList(ul, entries, { open = (e) => openExample(e, { run: true }), empty = 'None in this build.', onManage = null } = {}) {
   ul.innerHTML = '';
   if (!entries.length) {
     const li = document.createElement('li');
     li.className = 'folder-path';
-    li.textContent = 'None in this build.';
+    li.textContent = empty;
     ul.appendChild(li);
     return;
   }
@@ -233,7 +244,7 @@ function fillList(ul, entries) {
     const b = document.createElement('button');
     b.className = 'nav-item';
     b.dataset.id = e.id;
-    b.title = e.path;
+    b.title = e.path || e.title;
     b.innerHTML = '<span class="nav-title"></span>';
     b.querySelector('.nav-title').textContent = e.title;
     if (e.lang === 'vhdl') {
@@ -242,10 +253,21 @@ function fillList(ul, entries) {
       tag.textContent = 'VHDL';
       b.appendChild(tag);
     }
-    b.addEventListener('click', () => { openExample(e, { run: true }); closeExplorerOnPhone(); });
+    b.addEventListener('click', () => { open(e); closeExplorerOnPhone(); });
     li.appendChild(b);
+    if (onManage) li.appendChild(manageButton(e.title, () => onManage(e)));
     ul.appendChild(li);
   }
+}
+
+function manageButton(name, onClick) {
+  const b = document.createElement('button');
+  b.className = 'icon-btn small row-more';
+  b.setAttribute('aria-label', `Rename or delete ${name}`);
+  b.title = 'Rename or delete';
+  b.innerHTML = '<svg><use href="#i-more"/></svg>';
+  b.addEventListener('click', onClick);
+  return b;
 }
 
 function markCurrentInCatalogue() {
@@ -266,13 +288,19 @@ function openExample(entry, opts) {
 }
 
 /** files: [{ name, content }] */
-function openProject({ id, title, sub, source, diskPath, files }, { run = false, design = null, testbench = null } = {}) {
+function openProject(base, { run = false, design = null, testbench = null } = {}) {
+  flushDraft(); // the project being left
+  const { id, title, sub, source, diskPath, files, untrusted = false } = base;
   const map = new Map();
   for (const f of files) map.set(f.name, { original: f.content, content: f.content });
 
   // Restore unsaved edits from this browser.
   const draft = readDraft(id);
-  for (const [name, content] of Object.entries(draft)) if (map.has(name)) map.get(name).content = content;
+  for (const [name, content] of Object.entries(draft)) {
+    if (content === null) map.delete(name);
+    else if (map.has(name)) map.get(name).content = content;
+    else map.set(name, { original: undefined, content });
+  }
 
   const names = [...map.keys()];
   const lang = langOf(names.find((n) => langOf(n)) || '') || 'verilog';
@@ -280,7 +308,7 @@ function openProject({ id, title, sub, source, diskPath, files }, { run = false,
   const tb = testbench || testbenches[0] || null;
   const d = design || (tb && designFor(tb, designs)) || designs[0] || null;
 
-  state.project = { id, title, sub, source, diskPath, lang, files: map, design: d, testbench: tb };
+  state.project = { id, title, sub, source, diskPath, lang, files: map, design: d, testbench: tb, shown: null, untrusted, base };
   state.result = null;
   safeSet(LAST_PROJECT_KEY, id);
 
@@ -296,10 +324,11 @@ function openProject({ id, title, sub, source, diskPath, files }, { run = false,
   updateEngineChip().then(() => {
     if (state.project !== opened) return;
     if (!d || !tb) {
-      setFinding(!tb ? 'This folder has no testbench. Name one *_tb.v, tb_*.v or testbench.sv.' : 'No design file found for this testbench.', 'error');
+      setFinding(!tb ? 'This folder has no testbench. Add one with New file, named like *_tb.v or testbench.sv.' : 'No design file found for this testbench. Add one with New file.', 'error');
       return;
     }
-    if (run) runSimulation();
+    if (untrusted) setFinding('Opened from a shared link. Read the code, then press Run.', null);
+    else if (run) runSimulation();
     else setFinding('Not run yet. Press Run or Ctrl+Enter.', null);
   });
 }
@@ -313,7 +342,7 @@ function renderFileList() {
   for (const name of names) {
     const li = document.createElement('li');
     const b = document.createElement('button');
-    b.className = 'file-item' + (name === p.design || name === p.testbench ? ' active' : '');
+    b.className = 'file-item' + (name === leftFile(p) || name === p.testbench ? ' active' : '');
     const role = name === p.design ? 'Design' : name === p.testbench ? 'Testbench' : (langOf(name) ? '' : 'Data');
     b.innerHTML = '<span class="file-name"></span><span class="file-role"></span>';
     b.querySelector('.file-name').textContent = name;
@@ -325,9 +354,10 @@ function renderFileList() {
       dot.title = 'Edited';
       b.insertBefore(dot, b.querySelector('.file-role'));
     }
-    if (langOf(name)) b.addEventListener('click', () => selectFile(name));
-    else b.disabled = true;
+    b.addEventListener('click', () => selectFile(name));
     li.appendChild(b);
+    // Files that exist in a folder on disk are renamed and deleted there, not here.
+    if (!p.diskPath || f.original === undefined) li.appendChild(manageButton(name, () => manageFile(name)));
     ul.appendChild(li);
   }
 }
@@ -335,7 +365,10 @@ function renderFileList() {
 function selectFile(name) {
   const p = state.project;
   const { designs, testbenches } = classify([...p.files.keys()], p.lang);
-  if (isTestbench(name)) {
+  p.shown = null;
+  if (!designs.includes(name) && !testbenches.includes(name)) {
+    p.shown = name; // a header or data file: edit it, but keep the design under test
+  } else if (isTestbench(name)) {
     p.testbench = name;
     p.design = designFor(name, designs) || p.design;
   } else {
@@ -347,16 +380,24 @@ function selectFile(name) {
   closeExplorerOnPhone();
 }
 
+/** The file in the left editor. */
+const leftFile = (p) => p.shown || p.design;
+
 let settingModels = false;
 function showActiveFiles() {
   const p = state.project;
-  $('design-filename').textContent = p.design || '–';
+  $('design-filename').textContent = leftFile(p) || '–';
+  $('design-role').textContent = p.shown ? 'File' : 'Design';
   $('testbench-filename').textContent = p.testbench || '–';
   if (!window.monaco || !designEditor) return;
   settingModels = true;
-  designEditor.setModel(modelFor(p.design));
+  designEditor.setModel(modelFor(leftFile(p)));
   testbenchEditor.setModel(modelFor(p.testbench));
   settingModels = false;
+  // Without a file there is nothing to type into: the text would be lost.
+  designEditor.updateOptions({ readOnly: !leftFile(p) });
+  testbenchEditor.updateOptions({ readOnly: !p.testbench });
+  setMarkers((state.result && state.result.diagnostics) || []);
   updateDirtyMarks();
 }
 
@@ -368,7 +409,7 @@ function modelFor(name) {
   let m = models.get(key);
   const content = p.files.get(name).content;
   if (!m || m.isDisposed()) {
-    m = monaco.editor.createModel(content, p.lang === 'vhdl' ? 'vhdl' : 'systemverilog', monaco.Uri.parse(`file:///${encodeURIComponent(p.id)}/${encodeURIComponent(name)}`));
+    m = monaco.editor.createModel(content, /\.(mem|hex|txt|dat)$/i.test(name) ? 'plaintext' : p.lang === 'vhdl' ? 'vhdl' : 'systemverilog', monaco.Uri.parse(`file:///${encodeURIComponent(p.id)}/${encodeURIComponent(name)}`));
     models.set(key, m);
   } else if (m.getValue() !== content) {
     m.setValue(content);
@@ -379,19 +420,27 @@ function modelFor(name) {
 let draftTimer = null;
 function onEdit(editor) {
   if (settingModels || !state.project) return;
-  const name = editor === designEditor ? state.project.design : state.project.testbench;
+  const name = editor === designEditor ? leftFile(state.project) : state.project.testbench;
   const f = state.project.files.get(name);
   if (!f) return;
   f.content = editor.getValue();
   updateDirtyMarks();
   clearTimeout(draftTimer);
-  draftTimer = setTimeout(() => { writeDraft(); renderFileList(); }, 400);
+  draftTimer = setTimeout(() => { flushDraft(); renderFileList(); updateDirtyMarks(); }, 400);
+}
+
+/** Store a pending edit now. */
+function flushDraft() {
+  if (!draftTimer) return;
+  clearTimeout(draftTimer);
+  draftTimer = null;
+  writeDraft();
 }
 
 function updateDirtyMarks() {
   const p = state.project;
   const dirty = (n) => n && p.files.get(n) && p.files.get(n).content !== p.files.get(n).original;
-  $('design-dirty').hidden = !dirty(p.design);
+  $('design-dirty').hidden = !dirty(leftFile(p));
   $('testbench-dirty').hidden = !dirty(p.testbench);
 }
 
@@ -400,24 +449,236 @@ function readDraft(id) {
 }
 function writeDraft() {
   const p = state.project;
-  const changed = {};
-  for (const [name, f] of p.files) if (f.content !== f.original) changed[name] = f.content;
-  if (Object.keys(changed).length) safeSet(DRAFT_PREFIX + p.id, JSON.stringify(changed));
-  else safeDel(DRAFT_PREFIX + p.id);
+  let stored = true;
+  if (p.source === 'mine') {
+    try {
+      storeProject({ id: p.id, title: p.title, files: currentFiles(p), untrusted: p.untrusted });
+      for (const f of p.files.values()) f.original = f.content;
+    } catch (_) { stored = false; }
+  } else {
+    const changed = {};
+    for (const [name, f] of p.files) if (f.content !== f.original) changed[name] = f.content;
+    for (const { name } of p.base.files) if (!p.files.has(name)) changed[name] = null; // deleted here
+    if (Object.keys(changed).length) stored = safeSet(DRAFT_PREFIX + p.id, JSON.stringify(changed));
+    else safeDel(DRAFT_PREFIX + p.id);
+  }
+  if (!stored) {
+    setFinding('This browser could not store your work (storage is full or blocked). Download the files to keep them.', 'error');
+    setFindingActions([{ label: 'Download source files', onClick: downloadSources }]);
+  }
+  return stored;
 }
+
+const currentFiles = (p) => [...p.files].map(([name, f]) => ({ name, content: f.content }));
 
 function revertProject() {
   const p = state.project;
   if (!p) return;
-  const edited = [...p.files.values()].some((f) => f.content !== f.original);
+  flushDraft();
+  if (p.source === 'mine') { setFinding('This is your own project: there is no original version to go back to.', null); return; }
+  const edited = Boolean(safeGet(DRAFT_PREFIX + p.id));
   if (!edited) { setFinding('Nothing to revert: the files are as they were opened.', null); return; }
   if (!confirm(`Discard your edits to ${p.title} and go back to the original files?`)) return;
-  for (const f of p.files.values()) f.content = f.original;
   safeDel(DRAFT_PREFIX + p.id);
-  for (const [key, m] of models) if (key.startsWith(`${p.id}/`)) m.dispose();
+  openProject(p.base);
+}
+
+// ---------------------------------------------------------------------------
+// The user's own projects and files
+
+function renderMyProjects() {
+  const entries = listProjects().map((e) => ({ ...e, lang: langOf((e.files.find((f) => langOf(f.name)) || { name: '' }).name) }));
+  fillList($('mine-list'), entries, { open: openMine, empty: 'Create one with New project.', onManage: manageProject });
+  markCurrentInCatalogue();
+}
+
+function openMine({ id, title, files, untrusted }) {
+  openProject({ id, title, sub: 'saved in this browser', source: 'mine', diskPath: null, files, untrusted }, { run: true });
+}
+
+function addProject(title, files, untrusted = false) {
+  const entry = { id: newProjectId(), title, files, untrusted };
+  try { storeProject(entry); } catch (_) {
+    setFinding('This browser could not store the project (storage is full or blocked).', 'error');
+    return;
+  }
+  openMine(entry);
+  renderMyProjects();
+  closeExplorerOnPhone();
+}
+
+/** Resolves to { name, lang }, 'delete' or null. */
+function askName({ title, label, value = '', help = '', withLang = false, canDelete = false, check }) {
+  const dialog = $('name-dialog');
+  const form = $('name-form');
+  const input = $('name-input');
+  $('name-title').textContent = title;
+  $('name-label').textContent = label;
+  $('name-help').textContent = help;
+  $('name-help').className = 'field-help';
+  $('name-lang').hidden = !withLang;
+  $('name-delete').hidden = !canDelete;
+  input.value = value;
+  dialog.returnValue = '';
+  dialog.showModal();
+  input.select();
+  return new Promise((resolve) => {
+    form.onsubmit = (e) => {
+      if (e.submitter && e.submitter.value === 'delete') return;
+      const error = check(input.value.trim());
+      if (!error) return;
+      e.preventDefault();
+      $('name-help').textContent = error;
+      $('name-help').className = 'field-help err';
+    };
+    dialog.addEventListener('close', () => {
+      if (dialog.returnValue === 'delete') resolve('delete');
+      else resolve(dialog.returnValue === 'ok' ? { name: input.value.trim(), lang: form.elements.lang.value } : null);
+    }, { once: true });
+  });
+}
+
+const titleError = (name) => (name ? '' : 'Give the project a name.');
+
+async function newProject() {
+  const answer = await askName({ title: 'New project', label: 'Project name', withLang: true, help: 'Starts with a small design and testbench. Kept in this browser.', check: titleError });
+  if (answer) addProject(answer.name.slice(0, 80), TEMPLATES[answer.lang]);
+}
+
+async function manageProject(entry) {
+  const answer = await askName({ title: 'Project', label: 'Project name', value: entry.title, canDelete: true, check: titleError });
+  if (!answer) return;
+  flushDraft();
+  const open = state.project && state.project.id === entry.id;
+  if (answer === 'delete') {
+    if (!confirm(`Delete the project ${entry.title}? This cannot be undone.`)) return;
+    removeProject(entry.id);
+    if (open) openExample(state.catalogue.find((e) => e.id === DEFAULT_PROJECT) || state.catalogue[0], { run: true });
+  } else {
+    const title = answer.name.slice(0, 80);
+    if (open) {
+      state.project.title = title;
+      $('screen-title').textContent = title;
+      if (!writeDraft()) return;
+    } else {
+      try { storeProject({ ...entry, title }); } catch (_) { setFinding('This browser could not store the new name.', 'error'); return; }
+    }
+  }
+  renderMyProjects();
+}
+
+async function newFile() {
+  const p = state.project;
+  if (!p) return;
+  const ext = p.lang === 'vhdl' ? '.vhd' : '.sv';
+  const full = (name) => (name.includes('.') ? name : name + ext);
+  const answer = await askName({
+    title: 'New file', label: 'File name',
+    help: `For example adder${ext}, or adder_tb${ext} for a testbench. Modules in other files are found and compiled automatically.`,
+    check: (name) => fileNameError(full(name), p.lang, [...p.files.keys()])
+  });
+  if (!answer || state.project !== p) return;
+  const name = full(answer.name);
+  p.files.set(name, { original: undefined, content: '' });
+  filesChanged(name);
+}
+
+async function manageFile(name) {
+  const p = state.project;
+  const others = [...p.files.keys()].filter((n) => n !== name);
+  const answer = await askName({ title: 'File', label: 'File name', value: name, canDelete: true, check: (n) => fileNameError(n, p.lang, others) });
+  if (!answer || state.project !== p || answer.name === name) return;
+  if (answer === 'delete') {
+    if (!confirm(`Delete ${name}?${p.source === 'mine' ? ' This cannot be undone.' : ''}`)) return;
+    p.files.delete(name);
+    filesChanged(null);
+    return;
+  }
+  const { content } = p.files.get(name);
+  p.files.delete(name);
+  p.files.set(answer.name, { original: undefined, content });
+  filesChanged(answer.name);
+}
+
+/** After files were added, renamed or deleted: keep a valid design and testbench, then store. */
+function filesChanged(select) {
+  const p = state.project;
+  const { designs, testbenches } = classify([...p.files.keys()], p.lang);
+  if (!p.files.has(p.shown)) p.shown = null;
+  if (!testbenches.includes(p.testbench)) p.testbench = testbenches[0] || null;
+  if (!designs.includes(p.design)) p.design = (p.testbench && designFor(p.testbench, designs)) || designs[0] || null;
+  if (select) selectFile(select);
+  else { renderFileList(); showActiveFiles(); }
+  if (writeDraft()) setFinding('Not run yet. Press Run or Ctrl+Enter.', null);
   renderFileList();
-  showActiveFiles();
-  setFinding('Reverted to the original files.', null);
+  if (p.source === 'mine') renderMyProjects();
+  drawSchematic();
+}
+
+async function copyShareLink() {
+  const p = state.project;
+  if (!p) return;
+  const local = isTauri() || /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+  const link = `${local ? SITE : location.origin + location.pathname}#p=${await encodeShare(p.title, currentFiles(p))}`;
+  copyText(link, 'Share link copied. It holds a copy of these files; later edits need a new link.');
+}
+
+/** Opens the project in the address (#p=…) as a new project. True if there was one. */
+async function openSharedLink() {
+  const match = location.hash.match(/^#p=(.+)$/);
+  if (!match) return false;
+  history.replaceState(null, '', location.pathname + location.search);
+  try {
+    const { title, files } = await decodeShare(match[1]);
+    const known = listProjects().find((e) => e.title === title && JSON.stringify(e.files) === JSON.stringify(files));
+    if (known) openMine(known);
+    else addProject(title, files, true);
+    return true;
+  } catch (_) {
+    alert('That share link is damaged or incomplete.');
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Schematic
+
+let schematicKey = '';
+let schematicDrawn = Promise.resolve();
+
+/** Quick sketch at once; for Verilog, real synthesis replaces it when the tab is open. */
+function drawSchematic() {
+  const p = state.project;
+  if (!p) return;
+  const files = currentFiles(p);
+  const compile = p.design ? compileList(files, [p.design], p.lang) : [];
+  const key = JSON.stringify([p.id, compile, files]);
+  if (key === schematicKey) return;
+  schematicKey = state.tab === 'schematic' ? key : '';
+  schematic.render(p.design ? p.files.get(p.design).content : '', p.lang);
+  if (!schematicKey) return;
+  if (!p.design) { setSchematicNote('Add a design file to see its schematic.'); return; }
+  if (p.lang === 'vhdl') { setSchematicNote('Quick sketch from the source text. Synthesized schematics work for Verilog only.'); return; }
+  setSchematicNote('Quick sketch. Synthesizing the real schematic…');
+  schematicDrawn = synthesize(files, compile, (percent) => {
+    if (key === schematicKey) setSchematicNote(`Quick sketch. Loading Yosys for the real schematic (about 12 MB, once): ${percent}%`);
+  }).then((svg) => {
+    if (key !== schematicKey) return;
+    schematic.showNetlist(svg);
+    setSchematicNote(`Synthesized by Yosys from ${compile.join(', ')}.`);
+  }).catch((err) => {
+    if (key !== schematicKey) return;
+    schematicKey = ''; // try again when the tab is opened next
+    setSchematicNote(`Quick sketch only, synthesis failed. ${err.message}`);
+  });
+}
+
+function setSchematicNote(text) { $('schematic-note').textContent = text; }
+
+async function exportSchematic(method) {
+  activateTab('schematic');
+  await schematicDrawn;
+  schematic[method]();
 }
 
 // ---------------------------------------------------------------------------
@@ -489,6 +750,8 @@ async function runSimulation() {
   $('run-label').textContent = 'Running';
   setFinding('Starting…', 'busy');
 
+  if (p.untrusted) { p.untrusted = false; writeDraft(); }
+  const compile = compileList(currentFiles(p), [p.design, p.testbench], p.lang);
   const files = [...p.files.entries()].map(([name, f]) => ({
     name,
     content: name === p.testbench ? ensureDump(f.content, p.lang) : f.content
@@ -502,6 +765,7 @@ async function runSimulation() {
       files,
       design: p.design,
       testbench: p.testbench,
+      compile,
       targetDir: p.diskPath,
       onStage: (s) => setFinding(`${stageText[s] || s}…`, 'busy')
     });
@@ -512,7 +776,11 @@ async function runSimulation() {
   state.running = false;
   $('btn-run').disabled = false;
   $('run-label').textContent = 'Run';
-  state.result = { ...result, engineLabel: engine.label, ranAt: new Date() };
+  if (state.project !== p) { // another project was opened during the run
+    if (!state.project.untrusted) runSimulation();
+    return;
+  }
+  state.result = { ...result, compile, engineLabel: engine.label, ranAt: new Date() };
   showResult(state.result);
 }
 
@@ -526,8 +794,7 @@ function resetResults() {
   $('console-count').hidden = true;
   state.logTimes = [];
   setMarkers([]);
-  const p = state.project;
-  if (p && p.design) schematic.render(p.files.get(p.design).content, p.lang);
+  drawSchematic();
 }
 
 function showResult(r) {
@@ -539,7 +806,7 @@ function showResult(r) {
   // Console: what ran and everything it said
   const con = $('console-output');
   con.innerHTML = '';
-  logLine(`${r.ranAt.toLocaleTimeString()}  ${p.title}: ${p.design} + ${p.testbench} on ${r.engineLabel}`, 'meta');
+  logLine(`${r.ranAt.toLocaleTimeString()}  ${p.title}: ${r.compile.join(' + ')} on ${r.engineLabel}`, 'meta');
   if (r.stderr) for (const l of r.stderr.split('\n')) if (l.trim()) logLine(l, /warning/i.test(l) ? 'warn' : (r.success ? 'meta' : 'err'));
   if (r.stdout) for (const l of r.stdout.split('\n')) logLine(l);
   logLine(r.success ? `Finished in ${r.executionTimeMs} ms.` : `Stopped at ${r.stage}.`, r.success ? 'ok' : 'err');
@@ -549,7 +816,7 @@ function showResult(r) {
   $('console-count').textContent = String(errors.length + warnings.length);
   $('console-count').hidden = !(errors.length + warnings.length);
 
-  if (p.design) schematic.render(p.files.get(p.design).content, p.lang);
+  drawSchematic();
 
   if (r.hasVcd && r.vcdContent) {
     waveform.parseVCD(r.vcdContent);
@@ -616,7 +883,7 @@ function renderDiagnostics(diags) {
 
 function setMarkers(diags) {
   if (!window.monaco || !state.project) return;
-  for (const [ed, name] of [[designEditor, state.project.design], [testbenchEditor, state.project.testbench]]) {
+  for (const [ed, name] of [[designEditor, leftFile(state.project)], [testbenchEditor, state.project.testbench]]) {
     const model = ed && ed.getModel();
     if (!model) continue;
     monaco.editor.setModelMarkers(model, 'hdl', diags.filter((d) => d.file === name).map((d) => ({
@@ -630,7 +897,7 @@ function setMarkers(diags) {
 
 function goTo(d) {
   const p = state.project;
-  if (d.file !== p.design && d.file !== p.testbench && p.files.has(d.file)) selectFile(d.file);
+  if (d.file !== leftFile(p) && d.file !== p.testbench && p.files.has(d.file)) selectFile(d.file);
   const ed = d.file === p.testbench ? testbenchEditor : designEditor;
   setView(ed === testbenchEditor ? 'testbench' : 'design');
   if (!ed) return;
@@ -719,23 +986,33 @@ function highlightLogAtCursor(t) {
 async function saveProject() {
   const p = state.project;
   if (!p) return;
-  writeDraft();
+  clearTimeout(draftTimer);
+  draftTimer = null;
+  if (!writeDraft()) return;
+  renderFileList();
+  updateDirtyMarks();
   const disk = engines.disk;
   const changed = [...p.files.entries()].filter(([, f]) => f.content !== f.original);
   if (disk && p.diskPath) {
     if (!changed.length) { setFinding('Nothing to save: no file has changed.', null); return; }
     let res;
     if (disk.id === 'desktop') {
-      res = await disk.invoke('save_project', {
-        dirPath: p.diskPath, lang: p.lang,
-        design: p.files.get(p.design).content, testbench: p.files.get(p.testbench).content,
-        designFileName: p.design, testbenchFileName: p.testbench
-      }).catch((e) => ({ success: false, error: String(e) }));
+      // save_project writes two files; give it each changed file as both.
+      for (const [name, f] of changed) {
+        res = await disk.invoke('save_project', {
+          dirPath: p.diskPath, lang: p.lang, design: f.content, testbench: f.content, designFileName: name, testbenchFileName: name
+        }).catch((e) => ({ success: false, error: String(e) }));
+        if (!res || !res.success) break;
+      }
     } else {
       res = await disk.saveFolder(p.diskPath, changed.map(([name, f]) => ({ name, content: f.content })));
     }
     if (res && res.success) {
       for (const [, f] of changed) f.original = f.content;
+      // Reopening or reverting must start from what is on disk now.
+      p.base.files = currentFiles(p);
+      const entry = state.catalogue.find((e) => e.id === p.id);
+      if (entry) entry.files = p.base.files;
       safeDel(DRAFT_PREFIX + p.id);
       renderFileList();
       updateDirtyMarks();
@@ -855,8 +1132,11 @@ function bindShell() {
   $('m-download-vcd').addEventListener('click', () => state.result && download(state.result.vcdFile || 'dump.vcd', state.result.vcdContent));
   $('m-download-files').addEventListener('click', downloadSources);
   $('m-export-wave').addEventListener('click', () => waveform.exportImage());
-  $('m-export-svg').addEventListener('click', () => schematic.exportSVG());
-  $('m-export-png').addEventListener('click', () => schematic.exportPNG());
+  $('m-export-svg').addEventListener('click', () => exportSchematic('exportSVG'));
+  $('m-export-png').addEventListener('click', () => exportSchematic('exportPNG'));
+  $('m-share').addEventListener('click', copyShareLink);
+  $('btn-new-project').addEventListener('click', newProject);
+  $('btn-new-file').addEventListener('click', newFile);
   $('m-revert').addEventListener('click', revertProject);
 
   // Phone view switch
@@ -955,7 +1235,7 @@ function activateTab(name) {
   $('schematic-tab').hidden = name !== 'schematic';
   $('console-tab').hidden = name !== 'console';
   if (name === 'waveform') requestAnimationFrame(() => { waveform.resize(); waveform.zoomFit(); });
-  if (name === 'schematic') requestAnimationFrame(() => schematic.zoomFit());
+  if (name === 'schematic') { drawSchematic(); requestAnimationFrame(() => schematic.zoomFit()); }
 }
 
 // The signal names scroll with the waveform: a wheel over the names scrolls the plot.
@@ -970,6 +1250,14 @@ function forwardSignalListWheel() {
 // Dialogs
 
 function bindDialogs() {
+  // Close buttons are not submit buttons, so Enter in a field confirms instead of cancelling.
+  document.querySelectorAll('dialog button[value="cancel"]').forEach((b) => {
+    b.type = 'button';
+    b.addEventListener('click', () => b.closest('dialog').close('cancel'));
+  });
+  // Escape keeps the previous returnValue unless it is cleared.
+  document.querySelectorAll('dialog').forEach((d) => d.addEventListener('cancel', () => { d.returnValue = ''; }));
+
   // Folder
   $('btn-pick-folder').addEventListener('click', () => $('folder-input-picker').click());
   $('btn-pick-files').addEventListener('click', () => $('files-input-picker').click());

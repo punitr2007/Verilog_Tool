@@ -49,7 +49,50 @@ class RTLSchematicEngine {
   applyTheme() {
     this.readPalette();
     this.init();
+    const netlist = this.lastNetlistSvg;
     if (this.lastCode !== null) this.render(this.lastCode, this.lastLang);
+    if (netlist) this.showNetlist(netlist);
+  }
+
+  /**
+   * Show a synthesized netlist drawn by netlistsvg, in the theme's colours. The SVG carries names from
+   * the user's code (maybe from a shared link), so only known shapes and attributes are copied.
+   */
+  showNetlist(svgText) {
+    const doc = new DOMParser().parseFromString(svgText, 'image/svg+xml');
+    const root = doc.documentElement;
+    if (root.localName !== 'svg') throw new Error('The netlist drawing could not be read.');
+    const copy = (from, to) => {
+      for (const el of from.children) {
+        if (!/^(g|path|line|rect|circle|text)$/.test(el.localName)) continue;
+        const out = document.createElementNS('http://www.w3.org/2000/svg', el.localName);
+        for (const a of ['transform', 'd', 'x', 'y', 'x1', 'x2', 'y1', 'y2', 'cx', 'cy', 'r', 'width', 'height']) {
+          if (el.hasAttribute(a)) out.setAttribute(a, el.getAttribute(a));
+        }
+        const cls = el.getAttribute('class') || '';
+        if (/splitjoinBody/.test(cls) || /fill:\s*#000/.test(el.getAttribute('style') || '')) out.setAttribute('fill', this.c.wire);
+        if (el.localName === 'text') {
+          out.textContent = el.textContent.replace(/^\$/, ''); // "$adff" is Yosys' spelling of ADFF
+          out.setAttribute('fill', this.c.text);
+          out.setAttribute('stroke', 'none');
+          out.setAttribute('font-size', '10');
+          out.setAttribute('font-family', this.c.mono);
+          out.setAttribute('text-anchor', /nodelabel/.test(cls) ? 'middle' : /inputPortLabel/.test(cls) ? 'end' : 'start');
+        }
+        copy(el, out);
+        to.appendChild(out);
+      }
+    };
+    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    g.setAttribute('stroke', this.c.wire);
+    g.setAttribute('fill', 'none');
+    copy(root, g);
+    this.wireLayer.replaceChildren(g);
+    this.gateLayer.replaceChildren();
+    this.portLayer.replaceChildren();
+    this.circuitBounds = { width: parseFloat(root.getAttribute('width')), height: parseFloat(root.getAttribute('height')), minX: 0, minY: 0 };
+    this.lastNetlistSvg = svgText;
+    this.zoomFit();
   }
 
   init() {
@@ -139,7 +182,7 @@ class RTLSchematicEngine {
       this.panX = mouseX - (mouseX - this.panX) * zoomFactor;
       this.panY = mouseY - (mouseY - this.panY) * zoomFactor;
       this.zoom *= zoomFactor;
-      this.zoom = Math.min(Math.max(this.zoom, 0.2), 4.0);
+      this.zoom = Math.min(Math.max(this.zoom, 0.05), 4.0);
       this.applyTransform();
       this.updateZoomDisplay();
     });
@@ -157,7 +200,7 @@ class RTLSchematicEngine {
     const factor = newZoom / this.zoom;
     this.panX = (w / 2) - ((w / 2) - this.panX) * factor;
     this.panY = (h / 2) - ((h / 2) - this.panY) * factor;
-    this.zoom = Math.min(Math.max(newZoom, 0.2), 4.0);
+    this.zoom = Math.min(Math.max(newZoom, 0.05), 4.0);
     this.applyTransform();
     this.updateZoomDisplay();
   }
@@ -171,11 +214,11 @@ class RTLSchematicEngine {
     const b = this.circuitBounds;
     const containerW = this.container.clientWidth || 800;
     const containerH = this.container.clientHeight || 500;
-    const pad = 60;
+    const pad = 32;
 
-    const scaleX = (containerW - pad * 2) / Math.max(b.width, 300);
-    const scaleY = (containerH - pad * 2) / Math.max(b.height, 200);
-    this.zoom = Math.min(Math.max(Math.min(scaleX, scaleY), 0.4), 1.6);
+    const scaleX = (containerW - pad * 2) / Math.max(b.width, 160);
+    const scaleY = (containerH - pad * 2) / Math.max(b.height, 110);
+    this.zoom = Math.min(Math.max(Math.min(scaleX, scaleY), 0.05), 2);
 
     this.panX = (containerW - b.width * this.zoom) / 2 - b.minX * this.zoom;
     this.panY = (containerH - b.height * this.zoom) / 2 - b.minY * this.zoom;
@@ -549,6 +592,7 @@ class RTLSchematicEngine {
   render(code, lang = 'verilog') {
     this.lastCode = code;
     this.lastLang = lang;
+    this.lastNetlistSvg = null;
     const netlist = lang === 'vhdl' ? this.parseVHDL(code) : this.parseVerilog(code);
     this.currentNetlist = netlist;
 

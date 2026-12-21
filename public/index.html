@@ -62,11 +62,16 @@
       <div class="explorer-scroll">
         <section class="nav-group" aria-labelledby="folder-label">
           <div class="group-head">
-            <h2 class="group-label" id="folder-label">Open folder</h2>
-            <button class="text-btn" id="btn-open-folder" title="Open a folder (Ctrl+O)">Open…</button>
+            <h2 class="group-label" id="folder-label">Files</h2>
+            <span><button class="text-btn" id="btn-new-file" title="Add a file to this project">New file</button><button class="text-btn" id="btn-open-folder" title="Open a folder (Ctrl+O)">Open…</button></span>
           </div>
           <p class="folder-path" id="folder-path">–</p>
           <ul class="file-list" id="file-list"></ul>
+        </section>
+
+        <section class="nav-group" aria-labelledby="mine-label">
+          <div class="group-head"><h2 class="group-label" id="mine-label">My projects</h2><button class="text-btn" id="btn-new-project">New project</button></div>
+          <ul class="nav-list" id="mine-list"></ul>
         </section>
 
         <section class="nav-group" aria-labelledby="lab-label">
@@ -105,6 +110,7 @@
           <div class="menu-wrap">
             <button class="icon-btn" id="btn-more" aria-haspopup="menu" aria-expanded="false" aria-label="More actions"><svg><use href="#i-more"/></svg></button>
             <div class="menu" id="more-menu" role="menu" hidden>
+              <button role="menuitem" id="m-share">Copy share link</button>
               <button role="menuitem" id="m-gtkwave">Open waveform in GTKWave</button>
               <button role="menuitem" id="m-download-vcd">Download VCD</button>
               <button role="menuitem" id="m-download-files">Download source files</button>
@@ -132,7 +138,7 @@
       <section class="editors" id="editors">
         <div class="pane" id="pane-design" data-view="design">
           <div class="pane-head">
-            <span class="pane-role">Design</span>
+            <span class="pane-role" id="design-role">Design</span>
             <span class="pane-file" id="design-filename">–</span>
             <span class="pane-dirty" id="design-dirty" hidden>edited</span>
             <button class="icon-btn small" id="btn-copy-design" aria-label="Copy design source" title="Copy"><svg><use href="#i-copy"/></svg></button>
@@ -213,7 +219,7 @@
 
         <div class="tab-body" id="schematic-tab" role="tabpanel" aria-labelledby="tab-schematic" hidden>
           <div class="schematic-container" id="schematic-container"></div>
-          <p class="schematic-note">Drawn from the design source by a pattern parser, not by synthesis. Check it against your RTL.</p>
+          <p class="schematic-note" id="schematic-note" role="status"></p>
         </div>
 
         <div class="tab-body" id="console-tab" role="tabpanel" aria-labelledby="tab-console" hidden>
@@ -223,6 +229,27 @@
       </section>
     </main>
   </div>
+
+  <!-- New project, new file, rename, delete -->
+  <dialog class="dialog" id="name-dialog" aria-labelledby="name-title">
+    <form method="dialog" class="dialog-body" id="name-form">
+      <header class="dialog-head"><h2 id="name-title"></h2><button class="icon-btn" value="cancel" aria-label="Close"><svg><use href="#i-close"/></svg></button></header>
+      <div class="field">
+        <label class="field-label" id="name-label" for="name-input"></label>
+        <input class="input" id="name-input" autocomplete="off" spellcheck="false" aria-describedby="name-help">
+        <p class="field-help" id="name-help" role="status"></p>
+      </div>
+      <div class="segmented" id="name-lang" role="radiogroup" aria-label="Language">
+        <label><input type="radio" name="lang" value="verilog" checked><span>Verilog</span></label>
+        <label><input type="radio" name="lang" value="vhdl"><span>VHDL</span></label>
+      </div>
+      <footer class="dialog-foot">
+        <button class="btn btn-primary" value="ok">OK</button>
+        <button class="btn btn-secondary" value="cancel">Cancel</button>
+        <button class="btn btn-ghost btn-delete" value="delete" id="name-delete">Delete</button>
+      </footer>
+    </form>
+  </dialog>
 
   <!-- Open folder -->
   <dialog class="dialog" id="folder-dialog" aria-labelledby="folder-dialog-title">

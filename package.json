@@ -7,6 +7,7 @@
     "start": "node server.js",
     "start:public": "PUBLIC_MODE=1 node server.js",
     "build:examples": "node scripts/build-examples.mjs",
+    "test": "node scripts/test-pairs.mjs && node scripts/test-projects.mjs && node scripts/parity.mjs",
     "test:parity": "node scripts/parity.mjs",
     "tauri": "tauri",
     "desktop": "tauri dev",

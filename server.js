@@ -126,9 +126,9 @@ function localOnly(req, res, next) {
 // ---------------------------------------------------------------------------
 // Simulation
 
-async function simulateVerilog(dir, design, testbench) {
+async function simulateVerilog(dir, compile) {
   const t0 = Date.now();
-  const c = await run('iverilog', ['-g2012', '-I', dir, '-o', path.join(dir, 'simv'), path.join(dir, design), path.join(dir, testbench)], { cwd: dir, timeout: COMPILE_TIMEOUT_MS });
+  const c = await run('iverilog', ['-g2012', '-I', dir, '-o', path.join(dir, 'simv'), ...compile.map((n) => path.join(dir, n))], { cwd: dir, timeout: COMPILE_TIMEOUT_MS });
   if (c.missing) return { success: false, stage: 'setup', stdout: '', stderr: 'iverilog is not installed on this server.' };
   if (c.code !== 0) return { success: false, stage: 'compile', stdout: c.stdout, stderr: c.stderr || 'Compilation failed.', compileMs: Date.now() - t0 };
   const s = await run('vvp', ['-n', 'simv'], { cwd: dir, timeout: RUN_TIMEOUT_MS });
@@ -136,14 +136,14 @@ async function simulateVerilog(dir, design, testbench) {
   return { success: s.code === 0 && !s.killed, stage: s.killed ? 'timeout' : 'simulation', stdout: s.stdout, stderr };
 }
 
-async function simulateVhdl(dir, design, testbench, stopTime) {
+async function simulateVhdl(dir, compile, testbench, stopTime) {
   const tb = fs.readFileSync(path.join(dir, testbench), 'utf8');
   const m = tb.match(/\bentity\s+([A-Za-z][A-Za-z0-9_]*)\s+is\b/i);
   const top = m ? m[1] : 'testbench';
   if (!SAFE_ENTITY.test(top)) return { success: false, stage: 'setup', stdout: '', stderr: `Unusable top entity name: ${top}` };
   const std = '--std=08';
   const work = `--workdir=${dir}`;
-  const a = await run('ghdl', ['-a', std, work, path.join(dir, design), path.join(dir, testbench)], { cwd: dir, timeout: COMPILE_TIMEOUT_MS });
+  const a = await run('ghdl', ['-a', std, work, ...compile.map((n) => path.join(dir, n))], { cwd: dir, timeout: COMPILE_TIMEOUT_MS });
   if (a.missing) return { success: false, stage: 'setup', stdout: '', stderr: 'GHDL is not installed on this server.' };
   if (a.code !== 0) return { success: false, stage: 'compile', stdout: a.stdout, stderr: a.stderr || 'Analysis failed.' };
   const e = await run('ghdl', ['-e', std, work, top], { cwd: dir, timeout: COMPILE_TIMEOUT_MS });
@@ -170,14 +170,19 @@ app.post('/api/simulate', rateLimit, async (req, res) => {
     if (!files.some((f) => f.name === design) || !files.some((f) => f.name === testbench)) {
       return res.status(400).json({ success: false, stage: 'request', stderr: 'designFileName and testbenchFileName must name files in the request.' });
     }
+    // Files to compile, dependencies first. Only names from this request (already checked) are used.
+    const compile = Array.isArray(body.compile) ? body.compile : [design, testbench];
+    if (!compile.length || !compile.every((n) => files.some((f) => f.name === n))) {
+      return res.status(400).json({ success: false, stage: 'request', stderr: 'compile must name files in the request.' });
+    }
     const stopTime = SAFE_TIME.test(String(body.stopTime || '')) ? body.stopTime : '1000ns';
 
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hdl-run-'));
     for (const f of files) fs.writeFileSync(path.join(tmp, f.name), f.content, 'utf8');
 
     const result = lang === 'vhdl'
-      ? await simulateVhdl(tmp, design, testbench, stopTime)
-      : await simulateVerilog(tmp, design, testbench);
+      ? await simulateVhdl(tmp, compile, testbench, stopTime)
+      : await simulateVerilog(tmp, compile);
 
     const tbText = files.find((f) => f.name === testbench).content;
     const vcd = result.stage === 'compile' || result.stage === 'setup' ? null : readVcd(tmp, result.vcdName || dumpFileOf(tbText));

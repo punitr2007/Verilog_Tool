@@ -24,8 +24,12 @@ a language here, the IDE says so.
   Ctrl + wheel; drag signals to reorder; filter by name; export PNG or download the VCD.
 - **Output linked to time:** click a line the testbench printed (`$monitor`, `$display`) and the waveform cursor
   moves to that simulation time; move the cursor and the matching line is highlighted.
-- **RTL schematic** drawn from the design source (a pattern parser for gates, flip-flops, counters, multiplexers; it
-  is not synthesis), exportable as SVG or PNG.
+- **Synthesized RTL schematic** for Verilog: Yosys turns the design into a netlist in your browser and netlistsvg draws
+  it. Export as SVG or PNG. The first use downloads about 12 MB. VHDL gets a quick sketch from the source text instead.
+- **Your own projects:** New project starts with a working design and testbench. Add, rename and delete files. Modules
+  in other files are found and compiled automatically. Projects are kept in the browser.
+- **Share links:** "Copy share link" (⋯ menu) packs the whole project into the address. No account, nothing stored on
+  a server. A shared project does not run until you press Run.
 - **The 12 DCS lab experiments** (adders, subtractors, comparator, code converters, decoders, multiplexer, J-K
   flip-flop, shift register, counters) and 7 starter examples, one click each.
 - **Light and dark themes**, keyboard shortcuts (Ctrl+Enter run, Ctrl+S save, Ctrl+O open, Ctrl+B explorer), and a
@@ -84,13 +88,14 @@ the server:
 ```
 public/                  the IDE (static; this is what GitHub Pages serves)
   index.html, styles.css, app.js
-  engines/               engine selection, the WebAssembly worker, file pairing
+  projects.js            your projects and share links
+  engines/               engine selection, simulation and synthesis workers, file dependencies
   vendor/iverilog/       Icarus Verilog for the browser (GPL-2.0, see SOURCE.md)
   waveform.js            VCD parser and waveform canvas
-  schematic.js           RTL schematic (SVG)
+  schematic.js           schematic view: quick sketch and synthesized netlist (SVG)
 server.js                local server and public simulation server
 lib/examples.js          builds the example catalogue from workspace/
-scripts/                 build-examples.mjs, parity.mjs
+scripts/                 build-examples.mjs and the tests (`npm test`)
 src-tauri/               desktop app (Rust)
 workspace/               lab experiments and starter examples
 docs/WORKLOG.md          what changed, why, and how it was checked
@@ -99,4 +104,5 @@ docs/WORKLOG.md          what changed, why, and how it was checked
 ## Licence
 
 MIT for this project (`LICENSE`). The vendored Icarus Verilog WebAssembly build in `public/vendor/iverilog/` is
-GPL-2.0-or-later; its source and build recipe are listed in `public/vendor/iverilog/SOURCE.md`.
+GPL-2.0-or-later; its source and build recipe are listed in `public/vendor/iverilog/SOURCE.md`. Loaded from a CDN when
+needed: Monaco (MIT), Yosys from YoWASP (ISC), netlistsvg (MIT), elkjs (EPL).
