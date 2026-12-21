@@ -737,7 +737,7 @@ async function runSimulation() {
     setFinding(
       p.lang === 'vhdl'
         ? engines.server && engines.server.lazy && !engines.server.health
-          ? 'The simulation server that runs VHDL did not answer. Press Run to try again.'
+          ? 'The simulation server that runs VHDL did not answer. Press Run to try again, or run this project on your computer with npm start.'
           : 'VHDL needs GHDL, which does not run in the browser. Connect a simulation server, run this project locally with npm start, or use the desktop app.'
         : 'No engine can run Verilog here.',
       'error');

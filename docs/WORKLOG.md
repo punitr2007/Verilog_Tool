@@ -361,6 +361,9 @@ node ~/.claude/skills/design-taste-frontend/scripts/inspect.mjs --app "http://12
 
 ## 7. Open items and known limits
 
+- **The Fly.io server is temporary.** The owner has no paid Fly plan and does not want to depend on one (2026-12-21), so it
+  was not updated with the playground release: VHDL projects with helper files fail there with "unit not found". When
+  it stops, the site says so and Verilog is unaffected. A VHDL simulator in the browser (NVC) would remove the need.
 - **The VHDL server runs strangers' code.** GHDL can read files and call system libraries, so treat everything in that
   container as readable by visitors. Never add secrets to that Fly app, or other private apps to its organization's
   network.
