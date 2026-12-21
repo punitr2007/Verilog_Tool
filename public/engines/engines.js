@@ -228,7 +228,9 @@ export class Engines {
   async connectServer() {
     this.server = null;
     const fromQuery = new URLSearchParams(location.search).get('server');
-    const configured = fromQuery || this.settings.serverUrl;
+    // A server set in Settings wins; else the site's default (<meta name="hdl-default-server">).
+    const meta = document.querySelector('meta[name="hdl-default-server"]');
+    const configured = fromQuery || this.settings.serverUrl || (meta && meta.content) || '';
     if (!isTauri() && location.protocol.startsWith('http')) {
       const same = new ServerEngine(new URL('./', location.href).href, 'Local server');
       if (await same.probe()) { this.server = same; return; }
